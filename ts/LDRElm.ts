@@ -58,7 +58,7 @@ export class LDRElm extends CircuitElm {
         this.resistance = this.calcResistance(this.lux);
         if (this.slider) {
             this.slider.setValue(Math.trunc(this.position * 100));
-            if (this.labelEl) this.labelEl.textContent = this.sliderText;
+            if (this.labelEl) this.labelEl.textContent = Locale.LS(this.sliderText);
         } else {
             this.createSlider();
         }
@@ -66,7 +66,7 @@ export class LDRElm extends CircuitElm {
 
     createSlider(): void {
         const lbl = document.createElement("div");
-        lbl.textContent = this.sliderText;
+        lbl.textContent = Locale.LS(this.sliderText);
         lbl.className = "topSpace";
         this.labelEl = lbl;
         CircuitElm.app.addWidgetToVerticalPanel(lbl);
@@ -181,7 +181,7 @@ export class LDRElm extends CircuitElm {
     setEditValue(n: number, ei: EditInfo): void {
         if (n === 0) {
             this.sliderText = ei.textf!.value;
-            if (this.labelEl) this.labelEl.textContent = this.sliderText;
+            if (this.labelEl) this.labelEl.textContent = Locale.LS(this.sliderText);
             CircuitElm.app.setiFrameHeight();
         }
         this.lux = this.luxFromSliderPos();

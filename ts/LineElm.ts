@@ -136,7 +136,7 @@ export class LineElm extends ShapeElm {
             const ei = new EditInfo("Arrowheads", 0, -1, -1);
             ei.choice = new Choice();
             ei.choice.add("None");
-            ei.choice.add("End");
+            ei.choice.add("End~");
             ei.choice.add("Start");
             ei.choice.add("Both Ends");
             ei.choice.select(this.arrows);

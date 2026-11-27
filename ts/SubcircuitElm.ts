@@ -371,6 +371,7 @@ export class SubcircuitElm extends CompositeElm {
             const ei = new EditInfo(label, 0, -1, -1);
             this.models = SubcircuitModel.getModelList();
             ei.choice = new Choice();
+            ei.choice.raw = true;
             for (let i = 0; i < this.models.length; i++) {
                 const ccm = this.models[i];
                 ei.choice.add(ccm.name);

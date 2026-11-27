@@ -244,6 +244,7 @@ export class OptocouplerElm extends CompositeElm {
             const ei = new EditInfo("LED Model", 0, -1, -1);
             this.models = DiodeModel.getModelList(false);
             ei.choice = new Choice();
+            ei.choice.raw = true;
             for (let i = 0; i !== this.models.length; i++) {
                 const dm = this.models[i];
                 ei.choice.add(dm.getDescription());

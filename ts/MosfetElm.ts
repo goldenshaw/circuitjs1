@@ -767,6 +767,7 @@ export class MosfetElm extends CircuitElm {
             const ei = new EditInfo("Model", 0, -1, -1);
             this.models = MosfetModel.getModelList(this.isJfet());
             ei.choice = new Choice();
+            ei.choice.raw = true;
             for (let i = 0; i !== this.models.length; i++) {
                 const mm = this.models[i];
                 ei.choice.add(mm.getDescription());

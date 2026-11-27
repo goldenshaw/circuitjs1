@@ -18,6 +18,7 @@
 */
 
 import { Dialog } from "./Dialog";
+import { Locale } from "./Locale";
 import { moduleBaseURL } from "./ModuleBase";
 
 export class AboutBox extends Dialog {
@@ -46,7 +47,7 @@ export class AboutBox extends Dialog {
         vp.appendChild(document.createElement("br"));
 
         const okButton = document.createElement("button");
-        okButton.textContent = "OK";
+        okButton.textContent = Locale.LS("OK");
         okButton.onclick = () => this.closeDialog();
         vp.appendChild(okButton);
 

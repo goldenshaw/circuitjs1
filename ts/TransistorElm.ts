@@ -666,6 +666,7 @@ export class TransistorElm extends CircuitElm {
             const ei = new EditInfo("Model", 0, -1, -1);
             this.models = TransistorModel.getModelList();
             ei.choice = new Choice();
+            ei.choice.raw = true;
             for (let i = 0; i !== this.models.length; i++) {
                 const dm = this.models[i];
                 ei.choice.add(dm.getDescription());

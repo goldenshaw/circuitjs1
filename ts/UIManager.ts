@@ -766,7 +766,7 @@ export class UIManager {
         this.buttonPanel.appendChild(this.resetButton);
 
         this.runStopButton = document.createElement('button');
-        this.runStopButton.innerHTML = '<strong>RUN</strong>&nbsp;/&nbsp;Stop';
+        this.runStopButton.innerHTML = Locale.LS('<strong>RUN</strong>&nbsp;/&nbsp;Stop');
         this.runStopButton.className = 'topButton';
         this.runStopButton.addEventListener('click', () => this.setSimRunning(!this.simIsRunning()));
         this.buttonPanel.appendChild(this.runStopButton);
@@ -838,7 +838,7 @@ export class UIManager {
         this.verticalPanel.appendChild(l);
 
         this.titleLabel = document.createElement('div');
-        this.titleLabel.textContent = "Label";
+        this.titleLabel.textContent = Locale.LS("Label");
         this.verticalPanel.appendChild(this.titleLabel);
 
         this.iFrame = document.createElement('iframe');
@@ -1018,12 +1018,12 @@ export class UIManager {
             if (this.app.stopMessage != null)
                 return;
             this.app.simRunning = true;
-            this.runStopButton.innerHTML = '<strong>RUN</strong>&nbsp;/&nbsp;Stop';
+            this.runStopButton.innerHTML = Locale.LS('<strong>RUN</strong>&nbsp;/&nbsp;Stop');
             this.runStopButton.className = 'topButton';
             this.app.timer.scheduleRepeating(this.app.FASTTIMER);
         } else {
             this.app.simRunning = false;
-            this.runStopButton.innerHTML = 'Run&nbsp;/&nbsp;<strong>STOP</strong>';
+            this.runStopButton.innerHTML = Locale.LS('Run&nbsp;/&nbsp;<strong>STOP</strong>');
             this.runStopButton.className = 'topButton-red';
             this.app.timer.cancel();
             this.repaint();

@@ -109,7 +109,7 @@ export class PotElm extends CircuitElm {
         this.setLink(xml.parseIntAttr("li", 0));
         this.slider?.setValue(this.calcSliderValue());
         if (this.labelEl != null)
-            this.labelEl.textContent = this.sliderText;
+            this.labelEl.textContent = Locale.LS(this.sliderText);
     }
 
     calcSliderValue(): number {
@@ -159,7 +159,7 @@ export class PotElm extends CircuitElm {
             }
         }
         const lbl = document.createElement('div');
-        lbl.textContent = this.sliderText;
+        lbl.textContent = Locale.LS(this.sliderText);
         lbl.className = 'topSpace';
         this.labelEl = lbl;
         CircuitElm.app.addWidgetToVerticalPanel(lbl);
@@ -369,7 +369,7 @@ export class PotElm extends CircuitElm {
         if (n === 0) this.maxResistance = ei.value;
         if (n === 1) {
             this.sliderText = ei.textf!.value;
-            if (this.labelEl != null) this.labelEl.textContent = this.sliderText;
+            if (this.labelEl != null) this.labelEl.textContent = Locale.LS(this.sliderText);
             CircuitElm.app.setiFrameHeight();
         }
         if (n === 2) this.flags = ei.changeFlag(this.flags, this.FLAG_SHOW_VALUES);

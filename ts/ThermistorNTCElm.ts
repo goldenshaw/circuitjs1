@@ -80,7 +80,7 @@ export class ThermistorNTCElm extends CircuitElm {
         this.resistance = this.calcResistance(this.temperature);
         if (this.slider) {
             this.slider.setValue(Math.trunc(this.position * 100));
-            if (this.labelEl) this.labelEl.textContent = this.sliderText;
+            if (this.labelEl) this.labelEl.textContent = Locale.LS(this.sliderText);
         } else {
             this.createSlider();
         }
@@ -88,7 +88,7 @@ export class ThermistorNTCElm extends CircuitElm {
 
     createSlider(): void {
         const lbl = document.createElement("div");
-        lbl.textContent = this.sliderText;
+        lbl.textContent = Locale.LS(this.sliderText);
         lbl.className = "topSpace";
         this.labelEl = lbl;
         CircuitElm.app.addWidgetToVerticalPanel(lbl);
@@ -209,7 +209,7 @@ export class ThermistorNTCElm extends CircuitElm {
         if (n === 3) this.maxTempr = ei.value;
         if (n === 4) {
             this.sliderText = ei.textf!.value;
-            if (this.labelEl) this.labelEl.textContent = this.sliderText;
+            if (this.labelEl) this.labelEl.textContent = Locale.LS(this.sliderText);
             CircuitElm.app.setiFrameHeight();
         }
         this.rneg40 = this.calcResistance(this.minTempr);

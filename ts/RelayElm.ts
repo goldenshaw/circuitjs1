@@ -543,6 +543,7 @@ export class RelayElm extends CircuitElm {
             const ei = new EditInfo("Model", 0, -1, -1);
             this.models = RelayModel.getModelList();
             ei.choice = new Choice();
+            ei.choice.raw = true;
             for (let i = 0; i !== this.models.length; i++) {
                 const rm = this.models[i];
                 ei.choice.add(rm.getDescription());

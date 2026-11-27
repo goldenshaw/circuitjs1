@@ -267,13 +267,13 @@ export class ScopeOverlays {
         if (this.scope.showScale)
             this.drawScale(g);
         if (this.scope.showMax)
-            this.drawInfoText(g, "Max=" + plot.getUnitText(this.scope.maxValue));
+            this.drawInfoText(g, Locale.LS("Max=") + plot.getUnitText(this.scope.maxValue));
         if (this.scope.showMin) {
             const ym = this.scope.rect.height - 5;
-            g.drawString("Min=" + plot.getUnitText(this.scope.minValue), 0, ym);
+            g.drawString(Locale.LS("Min=") + plot.getUnitText(this.scope.minValue), 0, ym);
         }
         if (this.scope.showP2P)
-            this.drawInfoText(g, "P-P=" + plot.getUnitText(this.scope.maxValue - this.scope.minValue));
+            this.drawInfoText(g, Locale.LS("P-P=") + plot.getUnitText(this.scope.maxValue - this.scope.minValue));
         if (this.scope.showRMS)
             this.drawRMS(g);
         if (this.scope.showAverage)

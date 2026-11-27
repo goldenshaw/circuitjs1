@@ -21,6 +21,9 @@ export class Choice {
     items: string[] = [];
     selectedIndex: number = 0;
     element: HTMLSelectElement | null = null;
+    // model names are identifiers, not UI labels, so they must be shown
+    // untranslated (EditDialog checks this when rendering items)
+    raw: boolean = false;
 
     add(item: string): void { this.items.push(item); }
     select(index: number): void { this.selectedIndex = index; }

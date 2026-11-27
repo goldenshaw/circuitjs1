@@ -200,7 +200,8 @@ export class EditDialog extends Dialog {
                 const sel = document.createElement("select");
                 for (let j = 0; j < ei.choice.items.length; j++) {
                     const opt = document.createElement("option");
-                    opt.textContent = ei.choice.items[j];
+                    const item = ei.choice.items[j];
+                    opt.textContent = ei.choice.raw ? item : Locale.LS(item);
                     sel.appendChild(opt);
                 }
                 sel.selectedIndex = ei.choice.selectedIndex;
@@ -216,7 +217,7 @@ export class EditDialog extends Dialog {
                 const cbLabel = document.createElement("label");
                 cbLabel.style.cssText = "display:flex;align-items:center;gap:4px;";
                 cbLabel.appendChild(cb);
-                cbLabel.appendChild(document.createTextNode(ei.checkbox.name));
+                cbLabel.appendChild(document.createTextNode(Locale.LS(ei.checkbox.name)));
                 cb.onchange = () => this.itemStateChanged(idx);
                 this.activeCol.appendChild(cbLabel);
 

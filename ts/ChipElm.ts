@@ -792,6 +792,7 @@ export abstract class ChipElm extends CircuitElm {
                 fitting.push(this.pinLayout);
             this.pinLayoutChoices = [null, ...fitting];
             ei.choice = new Choice();
+            ei.choice.raw = true;
             ei.choice.add(Locale.LS("Default"));
             for (const m of fitting)
                 ei.choice.add(m.name);
