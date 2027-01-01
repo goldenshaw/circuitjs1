@@ -39,7 +39,7 @@ public:
     OptocouplerElm(int xx, int yy);
     OptocouplerElm(int xa, int ya, int xb, int yb, int f, StringTokenizer &st);
 
-    void dumpXmlModel(XmlElement *doc) override;
+    void dumpModelXml(XmlElement *doc) override;
     void dumpXml(XmlElement *doc, XmlElement *elem) override;
     void undumpXml(CircuitXMLDeserializer &xml) override;
     void reset() override;
@@ -49,6 +49,7 @@ public:
     bool isFlippedX() const;
     bool isFlippedY() const;
     bool canFlipXY() override { return false; }
+    Rectangle getFlipBounds() override;
     void flipX(int center2, int count) override;
     void flipY(int center2, int count) override;
     int getDumpType() override { return 407; }

@@ -17,6 +17,7 @@
     along with CircuitJS1.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+import { Rectangle } from "./Rectangle";
 import { CompositeElm } from "./CompositeElm";
 import { SubcircuitChipElm } from "./SubcircuitChipElm";
 import { SubcircuitModel } from "./SubcircuitModel";
@@ -74,10 +75,10 @@ export class SubcircuitElm extends CompositeElm {
         }
     }
 
-    dumpXmlModel(doc: Document): void {
+    dumpModelXml(doc: Document): void {
         // dump models of all children first
         if (this.compElmList) {
-            for (const ce of this.compElmList) ce.dumpXmlModel(doc);
+            for (const ce of this.compElmList) ce.dumpModelXml(doc);
         }
         // model may be missing (e.g. wasn't available under its scope in this circuit); modelName
         // is still dumped by dumpXml() so the reference is preserved for a future retry
@@ -86,7 +87,7 @@ export class SubcircuitElm extends CompositeElm {
     }
 
     dumpXml(doc: Document, elem: Element): void {
-        this.dumpXmlModel(doc);
+        this.dumpModelXml(doc);
         super.dumpXml(doc, elem);
         CircuitXMLSerializer.dumpAttr(elem, "mo", this.modelName);
         if (this.highVoltage !== 0)
@@ -237,6 +238,11 @@ export class SubcircuitElm extends CompositeElm {
     getPostCount(): number { return this.postCount; }
     getPostWidth(n: number): number { return this.chip ? this.chip.getPostWidth(n) : 1; }
 
+    getFlipBounds(): Rectangle {
+        const c = this.chip;
+        return new Rectangle(this.x + c.cspc2, this.y, (c.flippedSizeX - 1) * c.cspc2, (c.flippedSizeY - 1) * c.cspc2);
+    }
+
     flipX(center2: number, count: number): void {
         this.flags ^= ChipElm.FLAG_FLIP_X;
         if (count !== 1) {
@@ -271,6 +277,29 @@ export class SubcircuitElm extends CompositeElm {
             this.x -= this.chip.cspc2;
         }
         this.setPoints();
+    }
+
+    addJSMethods(): void {
+        super.addJSMethods();
+        const p = this._jsProxy!;
+        p['getModelName'] = () => this.modelName;
+        // the simulated elements inside (wires, labeled nodes and grounds are not included;
+        // they're dropped when the subcircuit is flattened)
+        p['getChildren'] = () => this.compElmList.map(ce => {
+            ce.addJSMethods();
+            return ce.getJavaScriptObject();
+        });
+        // switch the UI to view inside this subcircuit.  only works if this element is in the
+        // circuit currently being viewed (the top level, or the subcircuit being viewed)
+        p['enterSubcircuit'] = (): boolean => {
+            const ui = CircuitElm.app.ui;
+            if (!this.canViewComponents() || !ui.elmList.includes(this))
+                return false;
+            CirSim.editDialog?.closeDialog();
+            ui.pushSubcircuit(this, this.buildDisplayElmList());
+            CircuitElm.app.repaint();
+            return true;
+        };
     }
 
     // build a display list with all elements including ones skipped by loadCompositeXml
@@ -443,7 +472,8 @@ export class SubcircuitElm extends CompositeElm {
                 const xmlDes = new CircuitXMLDeserializer(CircuitElm.app);
                 xmlDes.readCircuitFromDoc(this.model.elmDoc);
             }
-            CirSim.editDialog.closeDialog();
+            // (already closed, if the circuit was loaded right away)
+            CirSim.editDialog?.closeDialog();
         }
     }
 

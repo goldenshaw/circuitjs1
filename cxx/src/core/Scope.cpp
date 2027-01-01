@@ -39,6 +39,7 @@ using namespace ScopeConstants;
 int Scope::lastManDivisions = 8;
 double Scope::cursorTime = -1;
 double Scope::dragStartTime = -1;
+Scope *Scope::dragStartScope = nullptr;
 int Scope::cursorUnits = 0;
 Scope *Scope::cursorScope = nullptr;
 Scope *Scope::draggingPlotYScope = nullptr;
@@ -56,6 +57,8 @@ Scope::Scope(SimApp *app_, SimulationManager *sim_)
 Scope::~Scope() {
     if (cursorScope == this)
         cursorScope = nullptr;
+    if (dragStartScope == this)
+        dragStartScope = nullptr;
     if (draggingPlotYScope == this)
         draggingPlotYScope = nullptr;
 }
@@ -395,7 +398,12 @@ void Scope::combine(Scope &s) {
     setPlotsTo(order, &s.plots);
     s.plots.clear();
     s.visiblePlots.clear();
+    // hidden plots were just dropped, so this only affects the ones that were showing
+    showV = showV || s.showV;
+    showI = showI || s.showI;
     calcVisiblePlots();
+    // the other scope's plots may have had a different width or speed
+    resetGraph();
 }
 
 int Scope::separate(std::vector<std::unique_ptr<Scope>> &arr, int pos) {
@@ -646,7 +654,7 @@ void Scope::drawImpl(Graphics &g, bool forExport) {
             allPlotsSameUnits = false;  // Don't draw horizontal grid lines unless all plots are in same units
     }
 
-    if ((allPlotsSameUnits || showMax || showMin || showP2P) && !visiblePlots.empty())
+    if (allPlotsSameUnits && !visiblePlots.empty())
         calcMaxAndMin(visiblePlots[0]->units);
 
     // draw volt plots on top (last), then current plots underneath, then everything else
@@ -686,16 +694,24 @@ void Scope::calcMaxAndMin(int units) {
     for (ScopePlot *plot : visiblePlots) {
         if (plot->units != units)
             continue;
-        int ipa = displayStartIndex(*plot, (int) rect.width);
-        int validCount = validDataCount(*plot, ipa, (int) rect.width);
-        ScopeDataIterator sdi(scopePointCount, ipa, validCount, *plot);
-        for (int i = sdi.begin(); sdi.more(i); i++) {
-            if (sdi.getMax() > maxValue)
-                maxValue = sdi.getMax();
-            if (sdi.getMin() < minValue)
-                minValue = sdi.getMin();
-        }
+        auto [mx, mn] = calcPlotMaxAndMin(*plot);
+        maxValue = std::max(maxValue, mx);
+        minValue = std::min(minValue, mn);
     }
+}
+
+std::pair<double, double> Scope::calcPlotMaxAndMin(ScopePlot &plot) {
+    double mx = -1e8, mn = 1e8;
+    int ipa = displayStartIndex(plot, (int) rect.width);
+    int validCount = validDataCount(plot, ipa, (int) rect.width);
+    ScopeDataIterator sdi(scopePointCount, ipa, validCount, plot);
+    for (int i = sdi.begin(); sdi.more(i); i++) {
+        if (sdi.getMax() > mx)
+            mx = sdi.getMax();
+        if (sdi.getMin() < mn)
+            mn = sdi.getMin();
+    }
+    return {mx, mn};
 }
 
 void Scope::calcPlotScale(ScopePlot &plot) {
@@ -976,6 +992,7 @@ void Scope::mousePressed(double mouseX, double mouseY) {
     if (plot2d.enabled || fftPlot.enabled || visiblePlots.empty())
         return;
     dragStartTime = mouseXToTime(mouseX);
+    dragStartScope = this;
 }
 
 void Scope::checkForSelection(double mouseX, double mouseY) {
@@ -1036,6 +1053,11 @@ void Scope::drawCursor(Graphics &g) {
         return;
     if (cursorScope == nullptr)
         return;
+    // a triggered scope shows a new sweep each time it triggers, so a given time doesn't stay
+    // at one spot on it.  matching the mouse's time on another scope would hop around (or fall
+    // off the scope), so only show the cursor in the scope the mouse is in
+    if (cursorScope != this && (trigger.isActive() || cursorScope->trigger.isActive()))
+        return;
     std::vector<std::string> info;
     int cursorX = -1;
     double cursorValue = std::numeric_limits<double>::quiet_NaN();
@@ -1054,11 +1076,11 @@ void Scope::drawCursor(Graphics &g) {
         if (cursorX < 0)
             cursorX = app->mouseCursorX;
         fftPlot.addCursorInfo(info, app->mouseCursorX);
-    } else if (cursorX < rect.x)
+    } else if (cursorX < rect.x || cursorX >= rect.x + rect.width)
         return;
 
     // draw drag-start cursor and delta readout
-    if (dragStartTime >= 0 && cursorScope == this && plot != nullptr && !plot2d.enabled && !fftPlot.enabled) {
+    if (dragStartTime >= 0 && dragStartScope == this && cursorScope == this && plot != nullptr && !plot2d.enabled && !fftPlot.enabled) {
         int dragX = timeToX(dragStartTime);
         if (dragX >= rect.x && dragX < rect.x + rect.width) {
             g.setColor(CircuitElm::lightGrayColor);
@@ -1207,9 +1229,10 @@ void Scope::dragPlotY(double mouseY) {
         return;
     int maxy = std::max(1, (int) std::trunc((rect.height - 1) / 2));
     double ddy = mouseY - dragPlotYMouseStart;
-    int newPos = dragPlotYInitialPosition - (int) jsmath::round(ddy * V_POSITION_STEPS / (2.0 * maxy));
-    newPos = std::max(-V_POSITION_STEPS, std::min(V_POSITION_STEPS, newPos));
-    visiblePlots[selectedPlot]->manVPosition = newPos;
+    // not limited to the range of the position slider in the properties dialog, so signals
+    // with a large DC offset can be brought on screen
+    visiblePlots[selectedPlot]->manVPosition =
+        dragPlotYInitialPosition - (int) jsmath::round(ddy * V_POSITION_STEPS / (2.0 * maxy));
 }
 
 void Scope::endDragPlotY() {

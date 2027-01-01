@@ -67,7 +67,7 @@ export class CounterElm extends ChipElm {
     getChipName(): string {
         if (this.modulus === 0)
             return "Counter";
-        return Locale.LS("Counter") + Locale.LS(" (mod ") + this.modulus + ")";
+        return Locale.LSF("Counter (mod %1)", this.modulus);
     }
 
     setupPins(): void {
@@ -94,6 +94,8 @@ export class CounterElm extends ChipElm {
 
     hasUpDown(): boolean { return this.hasFlag(CounterElm.FLAG_UP_DOWN); }
     negativeEdgeTriggered(): boolean { return this.hasFlag(CounterElm.FLAG_NEGATIVE_EDGE); }
+
+    loadClock(): void { this.lastClock = this.pins[0].value; }
 
     execute(): void {
         const neg = this.negativeEdgeTriggered();

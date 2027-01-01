@@ -27,6 +27,7 @@ import { HookRegistry } from "./HookRegistry";
 import { LabeledNodeElm } from "./LabeledNodeElm";
 import { SimulationManager } from "./SimulationManager";
 import { SwitchElm } from "./SwitchElm";
+import { Locale } from "./Locale";
 
 function getCircuitAsComposite(sim: SimulationManager): SubcircuitModel | null {
     const elmDoc = document.implementation.createDocument(null, "elms");
@@ -67,9 +68,11 @@ function getCircuitAsComposite(sim: SimulationManager): SubcircuitModel | null {
 
     const nodeCount = sim.nodeList.length;
     const used: boolean[] = new Array(nodeCount).fill(false);
-    const extnodes: boolean[] = new Array(nodeCount).fill(false);
 
-    // find all the labeled nodes, get a list of them, and create a node number map
+    // find all the labeled nodes, get a list of them, and create a node number map.
+    // labels with different names can share a node (pins connected inside the subcircuit);
+    // each gets a pin of its own.
+    const seenLabels = new Set<string>();
     for (let i = 0; i !== sim.elmList.length; i++) {
         const ce = sim.getElm(i) as CircuitElm;
         if (sel && !ce.isSelected()) continue;
@@ -77,7 +80,8 @@ function getCircuitAsComposite(sim: SimulationManager): SubcircuitModel | null {
         const lne = ce as LabeledNodeElm;
         if (lne.isInternal()) continue;
         // already added to list?
-        if (extnodes[ce.getNode(0).index]) continue;
+        if (seenLabels.has(lne.text)) continue;
+        seenLabels.add(lne.text);
 
         let side = ChipElm.SIDE_W;
         if (Math.abs(ce.dx) >= Math.abs(ce.dy) && ce.dx > 0) side = ChipElm.SIDE_E;
@@ -86,7 +90,6 @@ function getCircuitAsComposite(sim: SimulationManager): SubcircuitModel | null {
 
         sideLabels[side].push(lne);
         for (let j = 0; j < lne.busWidth; j++) {
-            extnodes[ce.getNode(j).index] = true;
             if (ce.getNode(j).index === 0) {
                 window.alert('Node "' + lne.text + '" can\'t be connected to ground');
                 return null;
@@ -151,8 +154,7 @@ function getCircuitAsComposite(sim: SimulationManager): SubcircuitModel | null {
         for (let j = 0; j !== ce.getRefNodeCount(); j++) {
             const n = ce.getNode(ce.getRefNodeBase() + j).index;
             if (n !== 0 && !inModel[n]) {
-                window.alert('Element "' + ce.getElmType() +
-                    '" refers to a node outside the selection');
+                window.alert(Locale.LSF("Element '%1' refers to a node outside the selection", ce.getElmType()));
                 for (const se of closedSwitches) se.position = 0;
                 return null;
             }

@@ -72,7 +72,7 @@ class CirSimTimer {
 
 // What init() needs that CirSim can't import itself: they import modules that import
 // CirSim, so importing them here would evaluate some of those before CirSim and
-// CircuitElm are ready.  main.ts, which imports everything, passes them in.
+// CircuitElm are ready.  startup.ts, which imports everything, passes them in.
 export interface StartupModules {
     SimulationManager: typeof import("./SimulationManager").SimulationManager;
     UIManager: typeof import("./UIManager").UIManager;
@@ -133,7 +133,7 @@ export class CirSim {
         if (!b)
             this.savedDumpPending = true;
     }
-    savedDump: string | null = null;  // the circuit (without state) as of the last load or save
+    savedDump: string | null = null;  // dumpCircuitForCompare() as of the last load or save
     savedDumpPending: boolean = true;
     shown: boolean = false;
     developerMode: boolean = false;
@@ -167,6 +167,15 @@ export class CirSim {
     // format is "cmd:<menu>:<item>"
     static readonly RUNSTOP_SHORTCUT_ACTION = "cmd:key:runstop";
     static readonly COMMAND_PALETTE_SHORTCUT_ACTION = "cmd:key:commandpalette";
+    // commands (as opposed to components) that can be assigned a shortcut in the shortcuts dialog
+    static readonly SHORTCUT_COMMANDS: { label: string; action: string }[] = [
+        { label: "Start/Stop Simulation", action: CirSim.RUNSTOP_SHORTCUT_ACTION },
+        { label: "Command Palette",       action: CirSim.COMMAND_PALETTE_SHORTCUT_ACTION },
+        { label: "Mirror X",              action: "cmd:key:mirrorX" },
+        { label: "Mirror Y",              action: "cmd:key:mirrorY" },
+        { label: "Rotate CCW",            action: "cmd:key:rotateCCW" },
+        { label: "Rotate CW",             action: "cmd:key:rotateCW" },
+    ];
     classToLabelMap: Map<string, string> = new Map();
 
     random: { nextInt(): number; nextDouble(): number } = {
@@ -191,7 +200,7 @@ export class CirSim {
     static commandPalette: any = null; // non-null while the command palette popup is open
 
     static readonly baseTitle: string = "Circuit Simulator";
-    static readonly versionString: string = "5.0.6ts";
+    static readonly versionString: string = "5.1.0ts";
 
     // maps integer dump type code → class name (built by register())
     static dumpTypeMap: Map<number, string> = new Map();
@@ -494,16 +503,19 @@ export class CirSim {
             return false;
         if (this.savedDump == null || this.savedDumpPending)
             return true;
-        return UndoManager.withoutSliders(this.dumpCircuit(false)) !== UndoManager.withoutSliders(this.savedDump);
+        return this.dumpCircuitForCompare() !== this.savedDump;
     }
 
-    // saveState=false: without simulation state or scopes (see CircuitXMLSerializer)
-    dumpCircuit(saveState: boolean = true): string {
+    dumpCircuit(): string {
         ModelRegistry.clearAllDumpedFlags();
+        return new CircuitXMLSerializer(this).dumpCircuit();
+    }
 
-        const xml = new CircuitXMLSerializer(this);
-        xml.saveState = saveState;
-        return xml.dumpCircuit();
+    // for isModified(): leaves out state, scopes, sliders, switch positions and so on
+    // (see CircuitXMLSerializer.comparing)
+    dumpCircuitForCompare(): string {
+        ModelRegistry.clearAllDumpedFlags();
+        return new CircuitXMLSerializer(this).dumpCircuit(true);
     }
 
     setCircuitTitle(s: string | null): void { this.ui.setCircuitTitle(s); }

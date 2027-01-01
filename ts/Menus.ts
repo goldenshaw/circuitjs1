@@ -20,6 +20,7 @@
 // GWT conversion (c) 2015 by Iain Sharp
 
 import { CirSim } from "./CirSim";
+import { KeyNames } from "./KeyNames";
 import { Locale } from "./Locale";
 import { CommandPaletteRegistry } from "./CommandPaletteRegistry";
 import { moduleBaseURL } from "./ModuleBase";
@@ -70,6 +71,12 @@ export class MenuItem {
 
     isEnabled(): boolean { return this._enabled; }
 
+    // change the shortcut shown (for an item made with shortcutHtml())
+    setShortcut(s: string): void {
+        const hint = this._li?.querySelector('.shortcutHint');
+        if (hint) hint.textContent = s;
+    }
+
     setScheduledCommand(cmd: { execute(): void }): void { this._command = () => cmd.execute(); }
 
     // GWT compatibility aliases used by scope popup menus
@@ -108,12 +115,109 @@ export class MenuItem {
 
 // ---- Internal menu-building helpers ----
 
-function closeAllMenus(): void {
+export function closeAllMenus(): void {
     document.querySelectorAll('.gwt-MenuItem.open, .topMenuItem.open, li.hasSubmenu.open').forEach(el => el.classList.remove('open'));
+}
+
+// Get out of the way once an element or tool is picked: close the dropdowns and, in the
+// collapsed (touch) layout, the hamburger menu bar and the sidebar -- they cover the canvas
+// the element is about to be placed on.
+export function closeMenusAndOverlays(): void {
+    closeAllMenus();
+    document.querySelectorAll<HTMLInputElement>('input.toptrigger:checked, input.trigger:checked')
+        .forEach(cb => { cb.checked = false; });
 }
 
 function anyMenuOpen(): boolean {
     return document.querySelector('.gwt-MenuItem.open, .topMenuItem.open') !== null;
+}
+
+const MENU_PANEL_SELECTOR = '.menuDropdown, .elmContextMenu';
+// an *open* panel, i.e. the one whose halo counts when deciding whether a tap dismisses
+const OPEN_PANEL_SELECTOR = 'td.gwt-MenuItem.open > .menuDropdown, .elmContextMenu';
+// How close a tap has to be to an open panel to still count as "aimed at the menu". A finger
+// missing a row by a few pixels -- beside the panel, at its arrow, just under the last row or
+// just above it on the bar -- is aiming at the menu, not at "dismiss it".
+const NEAR_PANEL_PAD = 16;
+
+// Does hovering open a menu here? Only in the full menu bar. The collapsed layout -- used on
+// narrow windows as well as on phones -- is a list that is opened by tapping; letting a
+// mouse hover pop the menus open there was jarring. Keep the breakpoint in sync with the
+// media query in style.css.
+let collapsedLayout: MediaQueryList | null = null;
+function hoverOpensMenus(): boolean {
+    if (collapsedLayout == null) collapsedLayout = window.matchMedia('(max-width: 600px), (pointer: coarse) and (max-height: 500px)');
+    return !collapsedLayout.matches;
+}
+
+function isInPanel(target: EventTarget | null): boolean {
+    return target instanceof Element && target.closest(MENU_PANEL_SELECTOR) !== null;
+}
+
+// Should this interaction dismiss the menus? Only if it neither hit a panel nor landed within
+// the halo of one. Deciding by hit target instead of relying on stopPropagation from every
+// entry: panels built elsewhere (scope popups, dynamic subcircuits), separators, gaps and
+// sub-panel padding have no listener of their own, and nested inline submenus expose plenty
+// of those surfaces.
+function dismissesMenus(e: Event): boolean {
+    if (isInPanel(e.target)) return false;
+    const p = e as MouseEvent;
+    const t = (e as TouchEvent).changedTouches?.[0] ?? (e as TouchEvent).touches?.[0];
+    const x = p.clientX ?? t?.clientX;
+    const y = p.clientY ?? t?.clientY;
+    if (x == null || y == null) return true;
+    for (const panel of Array.from(document.querySelectorAll<HTMLElement>(OPEN_PANEL_SELECTOR))) {
+        const r = panel.getBoundingClientRect();
+        if (x >= r.left - NEAR_PANEL_PAD && x <= r.right + NEAR_PANEL_PAD &&
+            y >= r.top - NEAR_PANEL_PAD && y <= r.bottom + NEAR_PANEL_PAD) return false;
+    }
+    return true;
+}
+
+// Keep a dropdown panel inside the viewport. Horizontally: a panel opens to the right of
+// its anchor by default; with many top-level menus (or a narrow landscape window) the
+// right-most ones would hang off the screen, where their items cannot be tapped. Align
+// such a panel to the anchor's right edge instead (opens leftwards). Vertically: a submenu
+// starts level with its entry; if it would run off the bottom, move it up. Only absolute
+// positioning is adjusted: the small-screen layout pins panels with position: fixed.
+function fitDropdown(ul: HTMLUListElement): void {
+    // this runs on every hover inside the panel, so don't lose the user's place in a scrolled one
+    const scrollTop = ul.scrollTop;
+    ul.style.left = '';
+    ul.style.right = '';
+    ul.style.top = '';
+    ul.style.maxHeight = '';
+    ul.style.overflowY = '';
+    ul.style.boxSizing = '';
+    if (getComputedStyle(ul).position !== 'absolute') return;
+    // Horizontal: the panel is laid out where the stylesheet puts it (left: 0 below a
+    // top-level menu, left: 100% below a submenu entry). If that hangs off the right side of
+    // the window, pin it to the anchor's right edge instead so it opens leftwards.
+    // left must be reset to auto too: with both left and right set the box is
+    // over-constrained and right would be ignored.
+    if (ul.getBoundingClientRect().right > window.innerWidth) {
+        ul.style.left = 'auto';
+        ul.style.right = '0';
+    }
+    // Vertical: only submenus are moved up; a top-level dropdown would cover the menu bar.
+    const margin = 4;
+    const rect = ul.getBoundingClientRect();
+    const overflow = rect.bottom - (window.innerHeight - margin);
+    if (overflow <= 0) return;
+    let top = rect.top;
+    if (ul.parentElement?.classList.contains('hasSubmenu')) {
+        const shift = Math.max(0, Math.min(overflow, rect.top - margin));
+        ul.style.top = -shift + 'px';
+        top -= shift;
+    }
+    // Still too tall: scroll. Not if it has submenus of its own, which scrolling would clip.
+    const room = window.innerHeight - margin - top;
+    if (rect.height > room && !ul.querySelector(':scope > .hasSubmenu')) {
+        ul.style.boxSizing = 'border-box';
+        ul.style.maxHeight = room + 'px';
+        ul.style.overflowY = 'auto';
+        ul.scrollTop = scrollTop;
+    }
 }
 
 // Build "<i class='cirjsicon-X'></i>&nbsp;Label" HTML for icon menu items.
@@ -217,13 +321,34 @@ export class Menu {
             for (const sib of Array.from(this.ul.children))
                 if (sib !== li) sib.classList.remove('open');
             li.classList.add('open');
+            fitDropdown(sub.ul);
+            // Do NOT scroll the panel here. Scrolling right after expanding moved the entry
+            // out from under the finger: the next tap then hit the first child -- a command
+            // that silently added an element and closed the menu. The header stays where it
+            // was tapped; the submenu expands below it and the user scrolls if it does not fit.
         };
-        li.addEventListener('mouseover', e => { e.stopPropagation(); openThis(); });
-        // stopPropagation here (and on the click below) keeps the document-level "tap
-        // elsewhere closes everything" handler from firing on the very tap that opened
-        // this submenu -- it should only close on a *later* tap outside the menu.
-        li.addEventListener('touchstart', e => { e.stopPropagation(); openThis(); }, { passive: true });
-        li.addEventListener('click', e => e.stopPropagation());
+        // Hover, real mouse only. A touch tap also fires a synthesized mouseover just before
+        // the click; opening there expanded the submenu, shifted the entries under the finger
+        // and the click then landed on a different element (typically the top-level menu
+        // entry), closing everything again. On touch the click alone opens it.
+        li.addEventListener('pointerover', e => {
+            if (e.pointerType !== 'mouse' || !hoverOpensMenus()) return;
+            e.stopPropagation();
+            openThis();
+        });
+        // stopPropagation on touchstart (and on the click below) keeps the document-level
+        // "tap elsewhere closes everything" handler from firing on the interaction with this
+        // entry -- it should only close on a *later* tap outside the menu.
+        // The submenu is opened on click, not on touchstart: touchstart fires the moment a
+        // finger lands, so scrolling the (already overflowing) panel would open whichever
+        // submenu happened to be under the finger. A scroll gesture suppresses the click, so
+        // opening only happens on a real tap. Opening is idempotent -- no toggle on a second
+        // tap, which on touch only ever meant "tap, then get closed again on release".
+        li.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+        li.addEventListener('click', e => {
+            e.stopPropagation();
+            openThis();
+        });
         return li;
     }
 
@@ -280,6 +405,7 @@ export class Menus {
     copyItem                 = new MenuItem();
     pasteItem                = new MenuItem();
     selectAllItem            = new MenuItem();
+    duplicateMultipleItem    = new MenuItem();
     optionsItem              = new MenuItem();
     rotateCCWItem             = new MenuItem();
     rotateCWItem              = new MenuItem();
@@ -317,9 +443,12 @@ export class Menus {
     showOhmCheckItem         = new CheckItem();
     euroGatesCheckItem       = new CheckItem();
     printableCheckItem       = new CheckItem();
+    // UI theme (menus, sidebar, dialogs); exactly one is checked, see UIManager.setTheme()
+    themeSystemCheckItem     = new CheckItem(true);
+    themeLightCheckItem      = new CheckItem();
+    themeDarkCheckItem       = new CheckItem();
     conventionCheckItem      = new CheckItem(true);
     noEditCheckItem          = new CheckItem();
-    mouseWheelEditCheckItem  = new CheckItem(true);
     toolbarCheckItem         = new CheckItem(true);
 
     menuBar: HTMLElement = document.createElement('nav');
@@ -358,7 +487,13 @@ export class Menus {
         bar.style.cssText = 'outline: 0; position: absolute; inset: 0;';
 
         const table = document.createElement('table');
-        table.addEventListener('click', () => closeAllMenus());
+        // Only a click on the bar itself closes: the dropdown panels are children of the
+        // cells, and an unstoppable click from inside one must not dismiss everything. A tap
+        // just above a panel also lands here (the bar is directly above the dropdown) -- that
+        // is a miss aiming at the top row, not a request to close.
+        table.addEventListener('click', e => {
+            if (dismissesMenus(e)) closeAllMenus();
+        });
         const tbody = document.createElement('tbody');
         this.menuBarRow = document.createElement('tr');
         tbody.appendChild(this.menuBarRow);
@@ -440,10 +575,10 @@ export class Menus {
         editMenu.addCommand(shortcutHtml("zoom-11",  "Zoom 100%", "0"), "zoom", "zoom100");
         editMenu.addCommand(shortcutHtml("zoom-in",  "Zoom In",   "+"), "zoom", "zoomin");
         editMenu.addCommand(shortcutHtml("zoom-out", "Zoom Out",  "-"), "zoom", "zoomout");
-        editMenu.addMenuItem(this.mirrorXItem,    iconHtml("flip-x", "Mirror X"),    "edit", "mirrorX");
-        editMenu.addMenuItem(this.mirrorYItem,    iconHtml("flip-y", "Mirror Y"),    "edit", "mirrorY");
-        editMenu.addMenuItem(this.rotateCCWItem,  iconHtml("ccw",    "Rotate CCW"),  "edit", "rotateCCW");
-        editMenu.addMenuItem(this.rotateCWItem,   iconHtml("cw",     "Rotate CW"),   "edit", "rotateCW");
+        editMenu.addMenuItem(this.mirrorXItem,    shortcutHtml("flip-x", "Mirror X", ""),    "edit", "mirrorX");
+        editMenu.addMenuItem(this.mirrorYItem,    shortcutHtml("flip-y", "Mirror Y", ""),    "edit", "mirrorY");
+        editMenu.addMenuItem(this.rotateCCWItem,  shortcutHtml("ccw",    "Rotate CCW", ""),  "edit", "rotateCCW");
+        editMenu.addMenuItem(this.rotateCWItem,   shortcutHtml("cw",     "Rotate CW", ""),   "edit", "rotateCW");
 
         // ---- Draw menu + right-click popup (same content, built twice) ----
         const drawMenu = new Menu(this.app);
@@ -486,11 +621,16 @@ export class Menus {
         optMenu.addCheckItem(this.showOhmCheckItem, "Show Ω Unit");
         optMenu.addCheckItem(this.euroGatesCheckItem, "IEC Gates");
         optMenu.addCheckItem(this.printableCheckItem, "White Background");
+        const themeMenu = new Menu(this.app);
+        themeMenu.addCheckItem(this.themeSystemCheckItem, "Follow System");
+        themeMenu.addCheckItem(this.themeLightCheckItem, "Light");
+        themeMenu.addCheckItem(this.themeDarkCheckItem, "Dark");
+        this.themeSystemCheckItem.setCommand({ execute: () => this.app.ui?.setTheme("system") });
+        this.themeLightCheckItem.setCommand({ execute: () => this.app.ui?.setTheme("light") });
+        this.themeDarkCheckItem.setCommand({ execute: () => this.app.ui?.setTheme("dark") });
+        optMenu.addSubmenu(subheadHtml + Locale.LS("UI Theme"), themeMenu);
         optMenu.addCheckItem(this.conventionCheckItem, "Conventional Current Motion");
         optMenu.addCheckItem(this.noEditCheckItem, "Disable Editing");
-        optMenu.addCheckItem(this.mouseWheelEditCheckItem, "Edit Values With Mouse Wheel");
-        this.mouseWheelEditCheckItem.setCommand({ execute: () =>
-            this.app.ui?.setOptionInStorage("mouseWheelEdit", this.mouseWheelEditCheckItem.getState()) });
         optMenu.addCommand(subheadHtml + Locale.LS("Shortcuts..."),    "options", "shortcuts");
         optMenu.addMenuItem(this.optionsItem, subheadHtml + Locale.LS("Other Options..."), "options", "other");
         if (this.isElectron())
@@ -499,7 +639,8 @@ export class Menus {
         // ---- Tools menu ----
         const toolsMenu = new Menu(this.app);
         toolsMenu.addCommand(Locale.LS("Convert Wires to Routed Wires"), "tools", "convertWires");
-        toolsMenu.addCommand(Locale.LS("Subcircuit/Model Manager"),      "tools", "modelmanager");
+        toolsMenu.addCommand(Locale.LS("Subcircuit/Model Manager..."),      "tools", "modelmanager");
+        toolsMenu.addMenuItem(this.duplicateMultipleItem, Locale.LS("Duplicate Multiple..."), "tools", "duplicateMultiple");
         // if (TestCreator.enabled) toolsMenu.addCommand(Locale.LS("Create Test"), "tools", "createTest");
 
         // ---- Assemble horizontal bar ----
@@ -518,11 +659,13 @@ export class Menus {
         // for its drag/pinch gestures), which suppresses the browser's synthetic click for
         // that tap -- so on touch devices, tapping the canvas to dismiss an open menu would
         // otherwise never reach this listener via 'click' at all. touchstart still bubbles
-        // here fine since preventDefault() doesn't stop propagation; menu items that open
-        // something on their own touchstart (e.g. addSubmenu) call stopPropagation() so
-        // that doesn't also trigger this and immediately close what it just opened.
-        document.addEventListener('click', () => closeAllMenus());
-        document.addEventListener('touchstart', () => closeAllMenus(), { passive: true });
+        // here fine since preventDefault() doesn't stop propagation.
+        // Guard by target instead of relying on stopPropagation from every entry: panels built
+        // in other places (scope popups, dynamic subcircuits) do not necessarily have the
+        // per-element listeners, and with deeply nested inline submenus a tap easily lands on
+        // a sub-panel, a gap or a separator. Any interaction inside a menu must never close it.
+        document.addEventListener('click', e => { if (dismissesMenus(e)) closeAllMenus(); });
+        document.addEventListener('touchstart', e => { if (dismissesMenus(e)) closeAllMenus(); }, { passive: true });
     }
 
     // this is called twice, once for the Draw menu, once for the right mouse popup menu
@@ -572,6 +715,7 @@ export class Menus {
             "Add A/C Voltage Source (1-terminal)",  "ACRailElm",
             "Add Square Wave Source (1-terminal)",  "SquareRailElm",
             "Add Clock",                            "ClockElm",
+            "Add Logic Input",                      "LogicInputElm",    // also in the gate menu
             "Add A/C Sweep",                        "SweepElm",
             "Add Variable Voltage",                 "VarRailElm",
             "Add Antenna",                          "AntennaElm",
@@ -588,11 +732,13 @@ export class Menus {
         const outputMenu = new Menu(this.app);
         this.makeClassCheckItems(outputMenu, [
             "Add Analog Output",              "OutputElm",
+            "Add Logic Output",               "LogicOutputElm",    // also in the gate menu
             "Add LED",                        "LEDElm",
             "Add Lamp",                       "LampElm",
             "Add Text",                       "TextElm",
             "Add Box",                        "BoxElm",
             "Add Line",                       "LineElm",
+            "Add Link",                       "LinkElm",
             "Add Labeled Node",               "LabeledNodeElm",
             "Add Voltmeter/Scope Probe",      "ProbeElm",
             "Add Ohmmeter",                   "OhmMeterElm",
@@ -621,6 +767,7 @@ export class Menus {
             "Add MOSFET (P-Channel)",             "PMosfetElm",
             "Add JFET (N-Channel)",               "NJfetElm",
             "Add JFET (P-Channel)",               "PJfetElm",
+            "Add IGBT",                           "IGBTElm",
             "Add SCR",                            "SCRElm",
             "Add DIAC",                           "DiacElm",
             "Add TRIAC",                          "TriacElm",
@@ -693,20 +840,24 @@ export class Menus {
             "Add Ganged Multiplexer (74157/74158)", "GangedMultiplexerElm",
             "Add SIPO shift register",  "SipoShiftElm",
             "Add PISO shift register",  "PisoShiftElm",
+            "Add Universal Shift Register (74194)", "UniversalShiftElm",
             "Add Counter",              "CounterElm",
             "Add Counter w/ Load (9316)", "Counter2Elm",
             "Add Counter w/ Load (74177)", "Counter74177Elm",
             "Add Up/Down Counter w/ Load (74193/74192)", "Counter193Elm",
             "Add Ring Counter",         "DecadeElm",
             "Add Latch/Register",       "LatchElm",
+            "Add Addressable Latch (74259)", "AddressableLatchElm",
             "Add Sequence generator",   "SeqGenElm",
             "Add Adder",                "FullAdderElm",
             "Add Half Adder",           "HalfAdderElm",
+            "Add Digital Comparator (7485)", "DigitalComparatorElm",
             "Add Custom Logic",         "UserDefinedLogicElm",  // don't change this, it will break people's saved shortcuts
             "Add Static RAM",           "SRAMElm",
             "Add ROM",                  "ROMElm",
             "Add Bus Transceiver",      "BusTransceiverElm",
             "Add Bus Splitter",         "BusSplitterElm",
+            "Add Compact Bus Splitter", "CompactBusSplitterElm",
         ], "Digital Chips");
         menu.addSubmenu(subheadHtml + Locale.LS("Digital Chips"), chipMenu);
 
@@ -839,21 +990,50 @@ export class Menus {
 
         td.addEventListener('click', e => {
             e.stopPropagation();
+            // the dropdown is a child of this cell: a click that comes from inside it must
+            // not toggle the whole menu shut
+            if (isInPanel(e.target)) return;
             const wasOpen = td.classList.contains('open');
             closeAllMenus();
-            if (!wasOpen) td.classList.add('open');
+            if (!wasOpen) {
+                td.classList.add('open');
+                fitDropdown(menu.ul);
+            }
         });
 
-        td.addEventListener('mouseover', e => {
+        // Switch menus on hover, real mouse only: on a touch device this mouseover is
+        // synthesized for the tap, so it would close the menu it is about to open.
+        td.addEventListener('pointerover', e => {
+            if (e.pointerType !== 'mouse' || !hoverOpensMenus()) return;
             if (anyMenuOpen()) {
                 closeAllMenus();
                 td.classList.add('open');
+                fitDropdown(menu.ul);
             }
         });
 
         td.appendChild(menu.ul);
         row.appendChild(td);
         return td;
+    }
+
+    // Show the shortcuts assigned to the mirror and rotate commands (see
+    // CirSim.SHORTCUT_COMMANDS) in the menus.  Called when the shortcuts change.
+    showCommandShortcuts(): void {
+        const items: Record<string, MenuItem[]> = {
+            "cmd:key:mirrorX":   [this.mirrorXItem,   this.elmMirrorXMenuItem],
+            "cmd:key:mirrorY":   [this.mirrorYItem,   this.elmMirrorYMenuItem],
+            "cmd:key:rotateCCW": [this.rotateCCWItem, this.elmRotateCCWMenuItem],
+            "cmd:key:rotateCW":  [this.rotateCWItem,  this.elmRotateCWMenuItem],
+        };
+        for (const action in items) {
+            let shortcut = "";
+            for (const [key, value] of this.app.shortcuts)
+                if (value === action)
+                    shortcut = KeyNames.displayText(String.fromCharCode(key)) ?? "";
+            for (const item of items[action])
+                item.setShortcut(shortcut);
+        }
     }
 
     // Build the element right-click context menu.
@@ -865,19 +1045,20 @@ export class Menus {
         const m = new Menu(this.app);
         m.ul = ul;
 
+        const ck = this.ctrlMetaKey;
         m.addMenuItem(this.elmEditMenuItem,       Locale.LS("Edit..."),                  "elm", "edit");
         m.addMenuItem(this.elmScopeMenuItem,      Locale.LS("View in New Scope"),        "elm", "viewInScope");
         m.addMenuItem(this.elmFloatScopeMenuItem, Locale.LS("View in New Undocked Scope"), "elm", "viewInFloatScope");
         m.addMenuItem(this.elmAddScopeMenuItem,   Locale.LS("Add to Existing Scope"),    "elm", "addToScope0");
-        m.addMenuItem(this.elmCutMenuItem,        Locale.LS("Cut"),                      "elm", "cut");
-        m.addMenuItem(this.elmCopyMenuItem,       Locale.LS("Copy"),                     "elm", "copy");
-        m.addMenuItem(this.elmDeleteMenuItem,     Locale.LS("Delete"),                   "elm", "delete");
-        m.addCommand(                             Locale.LS("Duplicate"),                "elm", "duplicate");
+        m.addMenuItem(this.elmCutMenuItem, shortcutHtml("", "Cut", Locale.LS(ck + "X")), "elm", "cut");
+        m.addMenuItem(this.elmCopyMenuItem, shortcutHtml("", "Copy", Locale.LS(ck + "C")), "elm", "copy");
+        m.addMenuItem(this.elmDeleteMenuItem, shortcutHtml("", "Delete", Locale.LS("Del")), "elm", "delete");
+        m.addCommand(shortcutHtml("", "Duplicate", Locale.LS(ck + "D")), "elm", "duplicate");
         m.addMenuItem(this.elmSwapMenuItem,       Locale.LS("Swap Terminals"),           "elm", "flip");
-        m.addMenuItem(this.elmMirrorXMenuItem,    Locale.LS("Mirror X"),                 "elm", "mirrorX");
-        m.addMenuItem(this.elmMirrorYMenuItem,    Locale.LS("Mirror Y"),                 "elm", "mirrorY");
-        m.addMenuItem(this.elmRotateCCWMenuItem,  Locale.LS("Rotate CCW"),               "elm", "rotateCCW");
-        m.addMenuItem(this.elmRotateCWMenuItem,   Locale.LS("Rotate CW"),                "elm", "rotateCW");
+        m.addMenuItem(this.elmMirrorXMenuItem, shortcutHtml("", "Mirror X", ""), "elm", "mirrorX");
+        m.addMenuItem(this.elmMirrorYMenuItem, shortcutHtml("", "Mirror Y", ""), "elm", "mirrorY");
+        m.addMenuItem(this.elmRotateCCWMenuItem, shortcutHtml("", "Rotate CCW", ""), "elm", "rotateCCW");
+        m.addMenuItem(this.elmRotateCWMenuItem, shortcutHtml("", "Rotate CW", ""), "elm", "rotateCW");
         m.addMenuItem(this.elmSplitMenuItem,      shortcutHtml("", "Split Wire Manually", Locale.LS(this.ctrlMetaKey + "click")), "elm", "split");
         m.addMenuItem(this.elmSliderMenuItem,     Locale.LS("Sliders..."),               "elm", "sliders");
     }

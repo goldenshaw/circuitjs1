@@ -54,6 +54,8 @@ public:
     static constexpr int circleSize = 17;
 
     void setPoints() override;
+    // name of the net that post n is on (labels with the same key are connected)
+    std::string labelKey(int n) const { return (busWidth > 1) ? text + ":" + std::to_string(n) : text; }
     std::optional<Point> getConnectedPost(int n) override;
     void setNode(int p, const NodeRef &n) override;
 
@@ -75,6 +77,7 @@ public:
     static std::optional<std::string> getLabelForNode(const NodeRef &cn);
 
     std::optional<Rectangle> textRect;  // the label text, as of the last draw
+    void updateBbox();
     Rectangle drawLabeledNode(Graphics &g, std::string str, const Point &pt1, const Point &pt2) override;
     Rectangle drawRotatedLabeledNode(Graphics &g, std::string str, const Point &pt1, const Point &pt2);
     void addRoutingObstacle(WireRouter &router) override;

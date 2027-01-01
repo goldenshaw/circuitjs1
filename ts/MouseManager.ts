@@ -24,9 +24,11 @@ import { CircuitElm } from "./CircuitElm";
 import { Point } from "./Point";
 import { CircuitNode } from "./CircuitNode";
 import { Scope } from "./Scope";
+import { ScopeDragger } from "./ScopeDragger";
 import { Graphics } from "./Graphics";
 import { Rectangle } from "./Rectangle";
 import { Locale } from "./Locale";
+import { EditTimeStep } from "./EditTimeStep";
 import { ScrollValuePopup } from "./ScrollValuePopup";
 
 // mode constants
@@ -44,6 +46,8 @@ export class MouseManager {
 
     static readonly POSTGRABSQ     = 25;
     static readonly MINPOSTGRABSIZE = 256;
+    // things that are often drawn on top of parts
+    private static readonly OVERLAY_CLASSES = new Set(["TextElm", "BoxElm", "LineElm", "LinkElm", "ScopeElm"]);
 
     static lastSubcircuitMenuUpdate: number = 0;
 
@@ -65,8 +69,11 @@ export class MouseManager {
     // has the mouse moved more than a few pixels from mouseDownScreenX/Y at any point
     // during this press?  (a drag that returns to its start point is still not a click)
     private movedSinceMouseDown = false;
+    // whether mouseElm was selected at mousedown (the post-drag grab clears the selection)
+    private mouseElmWasSelected = false;
     mouseDownScreenY: number = 0;
     zoomTime: number = 0;
+    private wheelHintTime: number = 0;
     mouseCursorX: number = -1;
     mouseCursorY: number = -1;
     selectedArea: Rectangle | null = null;
@@ -82,7 +89,11 @@ export class MouseManager {
     mousePost: number = -1;
     highlightedNode: CircuitNode | null = null;
     netHighlightKeyHeld: boolean = false;
+    // set by a shift-click (which is a selection gesture, not a net query) and cleared when
+    // shift is released, so shift-clicking through a selection doesn't keep lighting up nets
+    netHighlightSuppressed: boolean = false;
     scopePlotRoles: Map<CircuitElm, string> = new Map();
+    readonly scopeDragger: ScopeDragger;
     draggingPost: number = -1;
     heldSwitchElm: CircuitElm | null = null; // SwitchElm
     private mouseDragging: boolean = false;
@@ -133,6 +144,7 @@ export class MouseManager {
     constructor(sim: CirSim, ui: any) {
 	this.sim = sim;
 	this.ui = ui;
+	this.scopeDragger = new ScopeDragger(sim);
     }
 
     register(canvas: HTMLCanvasElement): void {
@@ -199,6 +211,7 @@ export class MouseManager {
 		    this.dragElm.delete();
 		    this.dragElm = null;
 		}
+		this.scopeDragger.reset();
 		lastTap = 0; // a multi-touch gesture is never part of a double-tap sequence
 		this.twoFingerTouch(midX, midY - cv.getBoundingClientRect().top);
 		return;
@@ -386,6 +399,9 @@ export class MouseManager {
 	    CirSim.editDialog.closeDialog();
     }
 
+    // set while a press should move a switch instead of toggling it (mobile/TouchController)
+    noSwitchToggle: boolean = false;
+
     private doSwitch(x: number, y: number): boolean {
 	if (this.mouseElm == null || !this.mouseElm.isSwitchElm())
 	    return false;
@@ -395,7 +411,7 @@ export class MouseManager {
 	se.toggle();
 	if (se.momentary)
 	    this.heldSwitchElm = se;
-	if (!this.mouseElm.isLogicInputElm())
+	if (se.toggleNeedsAnalyze())
 	    this.sim.needAnalyze();
 	this.sim.jsInterface?.callSwitchHook(se);
 	return true;
@@ -420,6 +436,11 @@ export class MouseManager {
 
 	if (this.tempMouseMode === MouseManager.MODE_DRAG_SPLITTER) {
 	    this.dragSplitter(ex, ey);
+	    return;
+	}
+	// moving a scope into, around, or out of the scopes at the bottom
+	if (this.scopeDragger.mouseMoved(ex, ey)) {
+	    this.sim.repaint();
 	    return;
 	}
 	// mouse was pressed in one of the scopes at the bottom (scopeSelected isn't updated
@@ -606,14 +627,24 @@ export class MouseManager {
 		}
 	    }
 	    // move connected routed wires' shared posts
+	    // (a wire post can touch several selected elements, e.g. a component and a label
+	    // on the same point; move it only once, or it comes off)
 	    if (this.sim.sim.routedWireMap != null) {
+		const moved = new Map<CircuitElm, Set<number>>();
 		for (const ce of this.ui.elmList) {
 		    if (!ce.isSelected()) continue;
 		    const conns = this.sim.sim.routedWireMap.get(ce);
 		    if (conns == null) continue;
 		    for (const conn of conns) {
-			if (!conn.wire.isSelected() && conn.wire.getPost(conn.wirePost).z === 0)
-			    conn.wire.movePoint(conn.wirePost, dx, dy);
+			if (conn.wire.isSelected() || conn.wire.getPost(conn.wirePost).z !== 0)
+			    continue;
+			let posts = moved.get(conn.wire);
+			if (posts == null)
+			    moved.set(conn.wire, posts = new Set());
+			if (posts.has(conn.wirePost))
+			    continue;
+			posts.add(conn.wirePost);
+			conn.wire.movePoint(conn.wirePost, dx, dy);
 		    }
 		}
 	    }
@@ -999,23 +1030,15 @@ export class MouseManager {
     }
 
     enableDisableMenuItems(): void {
-	let canFlipX = true;
-	let canFlipY = true;
-	let canFlipXY = true;
 	const selCount = this.sim.commands.countSelected();
-	for (const elm of this.ui.elmList) {
-	    if (elm.isSelected() || selCount === 0) {
-		if (!elm.canFlipX()) canFlipX = false;
-		if (!elm.canFlipY()) canFlipY = false;
-		if (!elm.canFlipXY()) canFlipXY = false;
-	    }
-	}
+	const allowed = this.sim.commands.getFlipsAllowed(null);
 	this.sim.menus.cutItem.setEnabled(selCount > 0);
 	this.sim.menus.copyItem.setEnabled(selCount > 0);
-	this.sim.menus.rotateCCWItem.setEnabled(canFlipXY && canFlipY);
-	this.sim.menus.rotateCWItem.setEnabled(canFlipXY && canFlipY);
-	this.sim.menus.mirrorXItem.setEnabled(canFlipX);
-	this.sim.menus.mirrorYItem.setEnabled(canFlipY);
+	this.sim.menus.duplicateMultipleItem.setEnabled(selCount > 0);
+	this.sim.menus.rotateCCWItem.setEnabled(allowed.rotate);
+	this.sim.menus.rotateCWItem.setEnabled(allowed.rotate);
+	this.sim.menus.mirrorXItem.setEnabled(allowed.mirrorX);
+	this.sim.menus.mirrorYItem.setEnabled(allowed.mirrorY);
     }
 
     setMouseElm(ce: CircuitElm | null): void {
@@ -1029,7 +1052,7 @@ export class MouseManager {
 		this.sim.adjustables[i].setMouseElm(ce);
 	}
 	// highlight all elements on the same net when Shift+hovering over a wire
-	if (ce != null && ce.isRemovableWire() && this.sim.sim.nodeList != null && this.netHighlightKeyHeld) {
+	if (ce != null && ce.isRemovableWire() && this.sim.sim.nodeList != null && this.netHighlightActive()) {
 	    this.highlightedNode = ce.getNode(0);
 	} else {
 	    this.highlightedNode = null;
@@ -1038,9 +1061,13 @@ export class MouseManager {
 
     getMouseElm(): CircuitElm | null { return this.mouseElm; }
 
+    private netHighlightActive(): boolean {
+	return this.netHighlightKeyHeld && !this.netHighlightSuppressed;
+    }
+
     updateNetHighlight(): void {
 	const ce = this.mouseElm;
-	if (ce != null && ce.isRemovableWire() && this.netHighlightKeyHeld) {
+	if (ce != null && ce.isRemovableWire() && this.netHighlightActive()) {
 	    // force full analysis if pending so node info is up to date
 	    if (this.sim.sim.needsStamp) {
 		try {
@@ -1104,6 +1131,13 @@ export class MouseManager {
 	    return;
 	}
 	this.mouseSelect(e);
+	const overLink = this.mouseElm != null && this.mouseElm.isLinkElm() && this.mouseMode !== MouseManager.MODE_ADD_ELM;
+	const overTimeStep = this.mouseElm == null && this.ui.isOverTimeStep(this.mouseCursorX, this.mouseCursorY);
+	// (clicking a switch flips it, so don't suggest it can be moved)
+	const canGrab = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+	    !(this.mouseElm?.isSwitchElm()) &&
+	    this.canGrabInDrawMode(this.inverseTransformX(this.mouseCursorX), this.inverseTransformY(this.mouseCursorY));
+	(canvas as HTMLElement).style.cursor = (overLink || overTimeStep) ? "pointer" : canGrab ? "move" : "";
 	this.sim.scopeManager.scopeMenuSelected = -1;
     }
 
@@ -1206,6 +1240,8 @@ export class MouseManager {
 	}
 	this.sim.repaint();
 	this.netHighlightKeyHeld = e.shiftKey;
+	if (!e.shiftKey)
+	    this.netHighlightSuppressed = false;
 	this.setMouseElm(newMouseElm);
     }
 
@@ -1301,20 +1337,11 @@ export class MouseManager {
 		this.sim.menus.elmSplitMenuItem.setEnabled(this.mouseElm.isWireElm());
 		this.sim.menus.elmSliderMenuItem.setEnabled(this.sliderItemEnabled(this.mouseElm));
 
-		let canFlipX  = this.mouseElm.canFlipX();
-		let canFlipY  = this.mouseElm.canFlipY();
-		let canFlipXY = this.mouseElm.canFlipXY();
-		for (const elm of this.ui.elmList) {
-		    if (elm.isSelected()) {
-			if (!elm.canFlipX())  canFlipX  = false;
-			if (!elm.canFlipY())  canFlipY  = false;
-			if (!elm.canFlipXY()) canFlipXY = false;
-		    }
-		}
-		this.sim.menus.elmRotateCCWMenuItem.setEnabled(canFlipXY && canFlipY);
-		this.sim.menus.elmRotateCWMenuItem.setEnabled(canFlipXY && canFlipY);
-		this.sim.menus.elmMirrorXMenuItem.setEnabled(canFlipX);
-		this.sim.menus.elmMirrorYMenuItem.setEnabled(canFlipY);
+		const allowed = this.sim.commands.getFlipsAllowed(this.mouseElm);
+		this.sim.menus.elmRotateCCWMenuItem.setEnabled(allowed.rotate);
+		this.sim.menus.elmRotateCWMenuItem.setEnabled(allowed.rotate);
+		this.sim.menus.elmMirrorXMenuItem.setEnabled(allowed.mirrorX);
+		this.sim.menus.elmMirrorYMenuItem.setEnabled(allowed.mirrorY);
 		this.ui.showContextPanel(this.sim.menus.elmMenuBar, this.menuClientX, this.menuClientY);
 	    } else {
 		const s = this.mouseElm as any; // ScopeElm
@@ -1365,7 +1392,8 @@ export class MouseManager {
 	    (this.mouseElm as any).onDoubleClick();
 	    return;
 	}
-	if (!this.mouseElm.isSwitchElm() && this.mouseElm.hasProperties() && this.ui.canEditProperties(this.mouseElm))
+	// (a link isn't edited by double-click: the clicks already followed it; edit from the right-click menu)
+	if (!this.mouseElm.isSwitchElm() && !this.mouseElm.isLinkElm() && this.mouseElm.hasProperties() && this.ui.canEditProperties(this.mouseElm))
 	    this.sim.commands.doEdit(this.mouseElm);
     }
 
@@ -1384,10 +1412,53 @@ export class MouseManager {
 	this.sim.repaint();
     }
 
+    // returns true if a scope was being moved
+    cancelScopeDrag(): boolean {
+	if (!this.scopeDragger.cancel())
+	    return false;
+	Scope.dragStartTime = -1;
+	this.sim.repaint();
+	return true;
+    }
+
     clearMouseElm(): void {
 	this.sim.scopeManager.scopeSelected = -1;
 	this.setMouseElm(null);
 	this.scopePlotRoles.clear();
+    }
+
+    // are we in draw mode with the mouse on the body of a part, so that dragging should move
+    // the part instead of drawing a new one?  Not if the user could be making a connection
+    // (at a post, or partway along a wire or lead, which gets split), or if either the part
+    // or the thing being drawn is just graphics, which can overlap other things.
+    private canGrabInDrawMode(gx: number, gy: number): boolean {
+	const me = this.mouseElm;
+	if (this.mouseMode !== MouseManager.MODE_ADD_ELM || me == null || this.ui.isReadOnly() ||
+	    this.sim.scopeManager.scopeSelected !== -1 || this.mousePost !== -1)
+	    return false;
+	if (me.isWireElm() || me.isGraphicElm() || me.isScopeElm() ||
+	    MouseManager.OVERLAY_CLASSES.has(this.ui.mouseModeStr))
+	    return false;
+	// a new part would start at the nearest grid point, so check for connections there
+	const x = this.snapGrid(gx), y = this.snapGrid(gy);
+	if (me.getLeadPost(x, y) >= 0)
+	    return false;
+	// the bounding box also takes in the empty space beside the leads, where wires often
+	// start (next to a gate's output, say), so only count the part between the leads
+	const dx = me.x2 - me.x, dy = me.y2 - me.y;
+	const along = (px: number, py: number) => (px - me.x) * dx + (py - me.y) * dy;
+	if (me.lead1 != null && along(gx, gy) < along(me.lead1.x, me.lead1.y))
+	    return false;
+	if (me.lead2 != null && me.getPostCount() > 1 && along(gx, gy) > along(me.lead2.x, me.lead2.y))
+	    return false;
+	for (const ce of this.ui.elmList as CircuitElm[]) {
+	    for (let i = 0; i < ce.getPostCount(); i++) {
+		const p = ce.getPost(i);
+		if (p != null && p.x === x && p.y === y)
+		    return false;
+	    }
+	}
+	return true;
     }
 
     private onMouseDown(e: MouseEvent): void {
@@ -1477,20 +1548,47 @@ export class MouseManager {
 		Scope.cursorScope.startDragPlotY(ex, ey))
 	    return;
 
+	// dragging a docked scope moves it, once the mouse is outside it
+	const plainPress = e.button === 0 && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+	    !this.ui.isReadOnly() && !this.sim.modalDialogIsShowing();
+	const sm = this.sim.scopeManager;
+	this.scopeDragger.reset();
+	if (plainPress && sm.scopeSelected !== -1)
+	    this.scopeDragger.pressDocked(sm.scopes[sm.scopeSelected]);
+
 	const gx = this.inverseTransformX(ex);
 	const gy = this.inverseTransformY(ey);
-	if (this.doSwitch(gx, gy)) {
+	if (!this.noSwitchToggle && this.doSwitch(gx, gy)) {
 	    // do this BEFORE we change the mouse mode to MODE_DRAG_POST!  Or else logic inputs
 	    // will add dots to the whole circuit when we click on them!
 	    this.didSwitch = true;
 	    return;
 	}
 
+	this.mouseElmWasSelected = this.mouseElm != null && this.mouseElm.isSelected();
+	if (e.button === 0 && e.shiftKey && !e.altKey && this.tempMouseMode !== MouseManager.MODE_SELECT_POSTS) {
+	    this.netHighlightSuppressed = true;
+	    this.highlightedNode = null;
+	}
+
 	// IES - Grab resize handles in select mode if they are far enough apart and you are on top of them
+	// (a shift-click here without dragging still toggles the selection; see onMouseUp)
 	if (this.tempMouseMode === MouseManager.MODE_SELECT && this.mouseElm != null && !this.ui.isReadOnly() &&
 	    this.mouseElm.getHandleGrabbedClose(gx, gy, MouseManager.POSTGRABSQ, MouseManager.MINPOSTGRABSIZE) >= 0 &&
 	    !this.anySelectedButMouse())
 	    this.tempMouseMode = MouseManager.MODE_DRAG_POST;
+
+	// an undocked scope being moved (not resized) can be docked
+	if (plainPress && sm.scopeSelected === -1 && this.tempMouseMode === MouseManager.MODE_SELECT &&
+	    this.mouseElm != null && this.mouseElm.isScopeElm() && !this.anySelectedButMouse())
+	    this.scopeDragger.pressUndocked(this.mouseElm as any);
+
+	// in draw mode, dragging the body of an existing part moves it rather than drawing a new one
+	if (plainPress && this.canGrabInDrawMode(gx, gy)) {
+	    this.tempMouseMode = MouseManager.MODE_SELECT;
+	    if (!this.mouseElmWasSelected)
+		this.clearSelection();
+	}
 
 	if (this.tempMouseMode !== MouseManager.MODE_SELECT && this.tempMouseMode !== MouseManager.MODE_DRAG_SELECTED)
 	    this.clearSelection();
@@ -1580,8 +1678,27 @@ export class MouseManager {
 	if (this.isToolbarDragPending())
 	    return;
 
-	// click to clear selection (but not on a right-click, e.g. from a context-menu mouseup)
-	if (this.tempMouseMode === MouseManager.MODE_SELECT && this.selectedArea == null && e.button === 0)
+	if (this.scopeDragger.isActive() || this.scopeDragger.isCancelled()) {
+	    if (this.scopeDragger.drop()) {
+		this.clearSelection();
+		this.clearMouseElm();
+		this.dragChangedCircuit = true;	// save the recovery copy
+	    }
+	    this.endDrag();
+	    return;
+	}
+
+	// shift-click (no drag) on an element toggles it in or out of the selection.  this also
+	// covers a shift-click on a lone element's end, which mousedown turned into a post drag
+	// (so that shift-drag there still moves all the posts at that point)
+	const shiftToggle = e.button === 0 && e.shiftKey && this.mouseElm != null &&
+	    !this.movedSinceMouseDown && !this.didSwitch && this.selectedArea == null &&
+	    (this.tempMouseMode === MouseManager.MODE_SELECT || this.tempMouseMode === MouseManager.MODE_DRAG_POST);
+	if (shiftToggle) {
+	    this.mouseElm!.setSelected(!this.mouseElmWasSelected);
+	    this.enableDisableMenuItems();
+	} else if (this.tempMouseMode === MouseManager.MODE_SELECT && this.selectedArea == null && e.button === 0)
+	    // click to clear selection (but not on a right-click, e.g. from a context-menu mouseup)
 	    this.clearSelection();
 
 	// click on empty space (not on the selection) clears the post selection
@@ -1590,7 +1707,7 @@ export class MouseManager {
 	    this.clearPostSelection();
 
 	// cmd-click = split wire
-	if (this.tempMouseMode === MouseManager.MODE_DRAG_POST && this.draggingPost === -1)
+	if (this.tempMouseMode === MouseManager.MODE_DRAG_POST && this.draggingPost === -1 && !shiftToggle)
 	    this.doSplit(this.mouseElm);
 
 	// figure out, before endDrag() clears drag state, whether this mouseup is a plain
@@ -1602,6 +1719,7 @@ export class MouseManager {
 	    this.tempMouseMode !== MouseManager.MODE_SELECT_POSTS &&
 	    !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
 	let clickedElm: CircuitElm | null = null;
+	let clickedLink: CircuitElm | null = null;	// a link is followed, not edited (also read-only, touch)
 	let clickedEmpty = false;
 	if (wasPlainClick) {
 	    // (movement is tracked in onMouseMove rather than by checking this event's
@@ -1610,7 +1728,9 @@ export class MouseManager {
 	    // shouldn't bring up the editor for the scope's element, or close the editor)
 	    if (!this.movedSinceMouseDown && this.sim.scopeManager.scopeSelected === -1) {
 		// never moved (much) since mousedown, so it's a click, not a drag
-		if (this.mouseElm != null && !this.mouseElm.isSwitchElm())
+		if (this.mouseElm != null && this.mouseElm.isLinkElm())
+		    clickedLink = this.mouseElm;
+		else if (this.mouseElm != null && !this.mouseElm.isSwitchElm())
 		    clickedElm = this.mouseElm;
 		else if (this.mouseElm == null)
 		    clickedEmpty = true;
@@ -1619,7 +1739,9 @@ export class MouseManager {
 
 	const createdElm = this.endDrag();
 
-	if (createdElm != null) {
+	if (clickedLink != null) {
+	    (clickedLink as any).followLink();
+	} else if (createdElm != null) {
 	    this.editCreatedElm(createdElm);
 	} else if (clickedElm != null && !(e as any).fromTouch && this.ui.canEditProperties(clickedElm) &&
 		   this.sim.showPropsOnClick) {
@@ -1631,6 +1753,8 @@ export class MouseManager {
 		this.sim.commands.doEdit(clickedElm);
 	    else if (CirSim.editDialog != null)
 		CirSim.editDialog.closeDialog();
+	} else if (clickedEmpty && this.ui.isOverTimeStep(this.mouseDownScreenX, this.mouseDownScreenY)) {
+	    this.sim.commands.doEdit(new EditTimeStep(this.sim, this.sim.sim));
 	} else if (clickedEmpty && CirSim.editDialog != null) {
 	    CirSim.editDialog.closeDialog();
 	}
@@ -1642,6 +1766,7 @@ export class MouseManager {
 	this.mouseDragging = false;
 	Scope.dragStartTime = -1;
 	Scope.endDragPlotY();
+	this.scopeDragger.reset();
 
 	this.tempMouseMode = this.mouseMode;
 	this.selectedArea = null;
@@ -1736,10 +1861,14 @@ export class MouseManager {
 	    // plain wheel: guess.  once we start zooming, don't allow other uses of mouse wheel for a while
 	    // so we don't accidentally edit a resistor value while zooming
 	    const zooming = Date.now() < this.zoomTime + 1000;
-	    const zoomOnly = zooming || this.ui.isReadOnly() || !this.sim.menus.mouseWheelEditCheckItem.getState();
+	    const zoomOnly = zooming || this.ui.isReadOnly() || !this.ui.mouseWheelEdit;
 	    const handled = (!zoomOnly && this.wheelEditElm(e)) || this.wheelScope(e, !zooming);
-	    if (!handled)
+	    if (!handled) {
+		// if they look like they're trying to change a value, tell them how
+		if (!zooming && !this.ui.isReadOnly() && !this.ui.mouseWheelEdit && this.isWheelEditable(this.mouseElm))
+		    this.showWheelEditHint();
 		this.wheelZoom(e);
+	    }
 	}
 	this.sim.repaint();
     }
@@ -1753,6 +1882,19 @@ export class MouseManager {
 	    return true;
 	}
 	return false;
+    }
+
+    private isWheelEditable(ce: CircuitElm | null): boolean {
+	return ce != null && (ce.isResistorElm() || ce.isCapacitorElm() || ce.isInductorElm() ||
+	    (ce as any).onMouseWheel != null);
+    }
+
+    private showWheelEditHint(): void {
+	const now = Date.now();
+	if (now < this.wheelHintTime + 10000)
+	    return;
+	this.wheelHintTime = now;
+	this.ui.showToast(Locale.LS("Use Alt-wheel to change values (or see Options dialog)"));
     }
 
     // pass the wheel event to the selected docked scope, or (if allowed) the undocked scope under the mouse
@@ -1782,11 +1924,27 @@ export class MouseManager {
 
     zoomCircuit(dy: number, fromKeyboard: boolean = false): void {
 	const oldScale = this.sim.transform[0];
+	// multiplicative, so each step is the same relative change at any zoom level
+	// (about the same as the old additive steps at scale 1)
 	const val = dy * 0.01;
-	let newScale = Math.max(oldScale + val, 0.2);
+	// never push the scale up when zooming out (e.g. if already below the limit after centering)
+	let newScale = Math.max(oldScale * Math.exp(val), Math.min(this.getMinZoom(), oldScale));
 	newScale = Math.min(newScale, 2.5);
 	if (newScale === oldScale) return;
 	this.setCircuitScale(newScale, fromKeyboard);
+    }
+
+    static readonly ZOOM_MIN = 0.2;
+
+    // smallest allowed zoom: normally ZOOM_MIN, but a big circuit can zoom out until it
+    // takes up about half the screen
+    private getMinZoom(): number {
+	const bounds = this.ui.getCircuitBounds();
+	if (bounds == null)
+	    return MouseManager.ZOOM_MIN;
+	const area = this.sim.circuitArea;
+	const fit = Math.min(area.width / (bounds.width + 140), area.height / (bounds.height + 100));
+	return Math.min(MouseManager.ZOOM_MIN, fit * 0.5);
     }
 
     setCircuitScale(newScale: number, fromKeyboard: boolean = false): void {

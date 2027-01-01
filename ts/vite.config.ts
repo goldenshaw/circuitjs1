@@ -104,9 +104,19 @@ function copyPublicAssets(): Plugin {
       }
       fs.cpSync(path.join(publicDir, 'circuitjs', 'font'), path.join(nested, 'font'), { recursive: true })
       fs.cpSync(path.join(publicDir, 'setuplist.txt'), path.join(nested, 'setuplist.txt'))
-      for (const page of ['iframe.html', 'jsinterface.html', 'circuitjs/about.html']) {
+      // Help pages linked from edit dialogs by relative URL (e.g.
+      // "customlogic.html"), so they sit next to circuitjs.html.
+      const pages = ['iframe.html', 'jsinterface.html', 'circuitjs/about.html',
+        'customlogic.html', 'customfunction.html', 'customtransformer.html',
+        'diodecalc.html', 'subcircuits.html',
+        'doc/subcircuit-pins1.png', 'doc/subcircuit-pins2.png']
+      for (const page of pages) {
         fs.cpSync(path.join(tsRoot, page), path.join(tsRoot, 'dist', page))
       }
+      // mobile: the icons that mobile/manifest.webmanifest names (Vite copies the
+      // manifest itself, but not what's in it)
+      for (const f of ['icon-192.png', 'icon-512.png'])
+        fs.cpSync(path.join(tsRoot, 'mobile', f), path.join(tsRoot, 'dist', 'mobile', f))
     }
   }
 }
@@ -154,6 +164,8 @@ export default defineConfig({
       // pages are copied by copyPublicAssets().
       input: {
         circuitjs: 'circuitjs.html',
+        // mobile: the touch UI (mobile.html, mobile-main.ts, mobile/)
+        mobile: 'mobile.html',
       },
       output: {
         // Startup code is all imported statically, so it lands in the main

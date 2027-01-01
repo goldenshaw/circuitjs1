@@ -29,6 +29,7 @@ import { Locale } from "./Locale";
 import { EditDialog } from "./EditDialog";
 import { EditOptions } from "./EditOptions";
 import { ExportAsTextDialog } from "./ExportAsTextDialog";
+import { DuplicateMultipleDialog } from "./DuplicateMultipleDialog";
 import { ExportAsLocalFileDialog } from "./ExportAsLocalFileDialog";
 import { LoadFile } from "./UIManager";
 import { CommandPalette } from "./CommandPalette";
@@ -52,6 +53,7 @@ export class CommandManager {
     }
 
     menuPerformed(menu: string, item: string): void {
+        const fromKey = menu == "key";
         const contextPanel = this.app.ui?.contextPanel;
 
         // copying doesn't change anything, so it's allowed (e.g. when viewing a subcircuit)
@@ -153,6 +155,14 @@ export class CommandManager {
         if (menu != "elm" && menu != "scopepop")
             this.app.mouse.menuElm = null;
 
+        // the menus disable these items when they don't apply, but a shortcut key gets here anyway
+        if (fromKey) {
+            const allowed = this.getFlipsAllowed(this.app.mouse.menuElm);
+            if ((item == "mirrorX" && !allowed.mirrorX) || (item == "mirrorY" && !allowed.mirrorY) ||
+                    ((item == "rotateCCW" || item == "rotateCW") && !allowed.rotate))
+                return;
+        }
+
         if (item == "cut")
             this.doCut();
         if (item == "copy")
@@ -187,6 +197,10 @@ export class CommandManager {
         if (item == "mirrorY") {
             this.app.undoManager?.pushUndo();
             this.mirrorY();
+        }
+        if (item == "duplicateMultiple" && this.countSelected() > 0) {
+            CirSim.dialogShowing = new DuplicateMultipleDialog(this.app);
+            CirSim.dialogShowing.show();
         }
         if (item == "convertWires") {
             this.app.undoManager?.pushUndo();
@@ -273,19 +287,14 @@ export class CommandManager {
 
             if (item == "dock") {
                 const elm = this.app.mouse.menuElm as any;
-                if (sm.scopeCount == sm.scopes.length || !elm?.elmScope)
+                if (sm.isFull() || !elm?.elmScope)
                     return;
-                sm.scopes[sm.scopeCount] = elm.elmScope;
-                elm.clearElmScope();
-                sm.scopes[sm.scopeCount].position = sm.scopeCount;
-                sm.scopeCount++;
-                // remove the floating scope element itself.  (doDelete() would miss it, since
-                // it's not the mouse element any more, and would delete any selected elements)
-                const i = this.app.elmList.indexOf(elm);
-                if (i >= 0) {
-                    elm.delete();
-                    this.app.elmList.splice(i, 1);
-                }
+                const scope = elm.elmScope;
+                // (doDelete() would miss the floating scope element, since it's not the mouse
+                // element any more, and would delete any selected elements)
+                sm.removeScopeElm(elm);
+                scope.position = sm.scopeCount;
+                sm.scopes[sm.scopeCount++] = scope;
                 this.app.needAnalyze();      // need to rebuild scopeElmArr
             }
             if (item == "undock") {
@@ -331,12 +340,12 @@ export class CommandManager {
         }
 
         if (menu == "circuits" && item.indexOf("setup ") == 0) {
-            this.app.undoManager?.pushUndo();
+            this.app.undoManager?.pushUndo(true);
             const sp = item.indexOf(' ', 6);
             this.app.menus.readSetupFile(item.substring(6, sp), item.substring(sp + 1));
         }
         if (item == "newblankcircuit") {
-            this.app.undoManager?.pushUndo();
+            this.app.undoManager?.pushUndo(true);
             this.app.menus.readSetupFile("blank.txt", "Blank Circuit");
         }
 
@@ -510,28 +519,70 @@ export class CommandManager {
         return count;
     }
 
+    // which mirror/rotate commands can be used on the elements they would act on?  That's
+    // menuElm if it's not null and not selected, or else the selection, or else everything
+    // (the same choice as setMenuSelection() and prepareFlip() make)
+    getFlipsAllowed(menuElm: CircuitElm | null): { mirrorX: boolean; mirrorY: boolean; rotate: boolean } {
+        let elms: CircuitElm[];
+        if (menuElm != null && !menuElm.selected)
+            elms = [menuElm];
+        else {
+            elms = this.app.elmList.filter(ce => ce.isSelected());
+            if (elms.length == 0)
+                elms = this.app.elmList;
+        }
+        return {
+            mirrorX: elms.every(ce => ce.canFlipX()),
+            mirrorY: elms.every(ce => ce.canFlipY()),
+            // rotating is a diagonal flip and a vertical one
+            rotate:  elms.every(ce => ce.canFlipXY() && ce.canFlipY()),
+        };
+    }
+
     prepareFlip(): { cx: number; cy: number; count: number } {
         this.app.undoManager?.pushUndo();
         this.setMenuSelection();
-        let minx = 30000, maxx = -30000;
-        let miny = 30000, maxy = -30000;
+        let minx = Infinity, maxx = -Infinity;
+        let miny = Infinity, maxy = -Infinity;
         const count = this.countSelected();
         for (const ce of this.app.elmList) {
             if (ce.isSelected() || count == 0) {
-                minx = Math.min(ce.x, Math.min(ce.x2, minx));
-                maxx = Math.max(ce.x, Math.max(ce.x2, maxx));
-                miny = Math.min(ce.y, Math.min(ce.y2, miny));
-                maxy = Math.max(ce.y, Math.max(ce.y2, maxy));
+                const b = ce.getFlipBounds();
+                minx = Math.min(minx, b.x);
+                maxx = Math.max(maxx, b.x + b.width);
+                miny = Math.min(miny, b.y);
+                maxy = Math.max(maxy, b.y + b.height);
             }
         }
-        // Java's int division truncates toward zero; replicate that here so cx/cy stay integers.
-        return { cx: Math.trunc((minx + maxx) / 2), cy: Math.trunc((miny + maxy) / 2), count };
+        // (nothing to flip)
+        if (minx > maxx)
+            return { cx: 0, cy: 0, count };
+        return { cx: (minx + maxx) / 2, cy: (miny + maxy) / 2, count };
+    }
+
+    // Mirroring and rotating have to move things by whole grid squares, or terminals would end
+    // up off the grid.  So when the center isn't on the grid, it may have to move.  To keep
+    // elements from drifting away when that's done repeatedly, the center always stays in the
+    // same grid square (counting its top and left edges as part of it).  Then mirroring twice,
+    // rotating four times, or rotating once each way puts everything back where it was.
+
+    // the top or left edge of the grid square a coordinate of the center is in
+    private gridFloor(c: number): number {
+        const g = this.app.gridSize;
+        return Math.floor(c / g) * g;
+    }
+
+    // twice the coordinate to reflect about, given that coordinate of the center: the edge of
+    // the center's grid square if it's on that, or else the middle of the square
+    private reflectAbout(c: number): number {
+        const edge = this.gridFloor(c);
+        return edge * 2 + (c == edge ? 0 : this.app.gridSize);
     }
 
     // mirror horizontally (flip left-right)
     mirrorX(): void {
         const fi = this.prepareFlip();
-        const center2 = fi.cx * 2;
+        const center2 = this.reflectAbout(fi.cx);
         for (const ce of this.app.elmList)
             if (ce.isSelected() || fi.count == 0)
                 ce.flipX(center2, fi.count);
@@ -541,40 +592,38 @@ export class CommandManager {
     // mirror vertically (flip top-bottom)
     mirrorY(): void {
         const fi = this.prepareFlip();
-        const center2 = fi.cy * 2;
+        const center2 = this.reflectAbout(fi.cy);
         for (const ce of this.app.elmList)
             if (ce.isSelected() || fi.count == 0)
                 ce.flipY(center2, fi.count);
         this.app.needAnalyze();
     }
 
-    // rotate 90 degrees counterclockwise: a diagonal flip followed by a vertical flip cancels out the mirroring and leaves a pure rotation
-    rotateCCW(): void {
+    // Rotating is a diagonal flip and a vertical one, which cancels out the mirroring; the
+    // direction depends on which is first.
+    private rotate(clockwise: boolean): void {
         const fi = this.prepareFlip();
-        const center2 = fi.cy * 2;
-        const xmy = this.app.snapGrid(fi.cx - fi.cy);
+        // the diagonal flip swaps the corners of the center's grid square, and the vertical
+        // one reflects the coordinate that rotating negates: y clockwise, or else x
+        const left = this.gridFloor(fi.cx), top = this.gridFloor(fi.cy);
+        const xmy = left - top;
+        const center2 = clockwise ? this.reflectAbout(fi.cy) : this.reflectAbout(fi.cx) - xmy * 2;
         for (const ce of this.app.elmList) {
             if (ce.isSelected() || fi.count == 0) {
-                ce.flipXY(xmy, fi.count);
-                ce.flipY(center2, fi.count);
+                if (clockwise) {
+                    ce.flipY(center2, fi.count);
+                    ce.flipXY(xmy, fi.count);
+                } else {
+                    ce.flipXY(xmy, fi.count);
+                    ce.flipY(center2, fi.count);
+                }
             }
         }
         this.app.needAnalyze();
     }
 
-    // rotate 90 degrees clockwise: same two flips as rotateCCW(), in the opposite order, giving the opposite rotation direction
-    rotateCW(): void {
-        const fi = this.prepareFlip();
-        const center2 = fi.cy * 2;
-        const xmy = this.app.snapGrid(fi.cx - fi.cy);
-        for (const ce of this.app.elmList) {
-            if (ce.isSelected() || fi.count == 0) {
-                ce.flipY(center2, fi.count);
-                ce.flipXY(xmy, fi.count);
-            }
-        }
-        this.app.needAnalyze();
-    }
+    rotateCCW(): void { this.rotate(false); }
+    rotateCW(): void { this.rotate(true); }
 
     doCut(): void {
         this.setMenuSelection();
@@ -632,7 +681,7 @@ export class CommandManager {
             const ce = elmList[i];
             if (ce.isSelected() && !ce.isScopeElm?.()) {
                 // only the models the copied elements use
-                ce.dumpXmlModel?.(doc);
+                ce.dumpModelXml?.(doc);
                 const elem = doc.createElement(ce.getXmlDumpType());
                 ce.dumpXml?.(doc, elem);
                 ce.dumpXmlState?.(doc, elem);
@@ -662,6 +711,44 @@ export class CommandManager {
         this.setMenuSelection();
         const s = this.copyOfSelectedElms();
         this.doPaste(s);
+    }
+
+    // add n to the last number in a label, keeping its zero padding (foo_009 -> foo_010)
+    static incrementLabel(s: string, n: number): string {
+        const m = /(\d+)(\D*)$/.exec(s);
+        if (!m)
+            return s;
+        const v = (BigInt(m[1]) + BigInt(n)).toString().padStart(m[1].length, "0");
+        return s.substring(0, m.index) + v + m[2];
+    }
+
+    // make count copies of the selection, copy i offset by (i*dx, i*dy) grid squares
+    async doDuplicateMultiple(count: number, dx: number, dy: number, incLabels: boolean): Promise<void> {
+        if (this.countSelected() == 0)
+            return;
+        const s = this.copyOfSelectedElms();
+        this.app.undoManager?.pushUndo();
+        this.app.mouse.clearSelection();
+        const pasted = resolvePastedModels(s);
+        const g = this.app.gridSize;
+        for (let i = 1; i <= count; i++) {
+            const oldsz = this.app.elmList.length;
+            await this.app.loader.readCircuit(pasted.text, CircuitLoader.RC_RETAIN | CircuitLoader.RC_NO_CENTER);
+            if (i == 1)
+                finishPastedModels(pasted.replaced);
+            for (let j = oldsz; j < this.app.elmList.length; j++) {
+                const ce = this.app.elmList[j];
+                if (incLabels && ce.isLabeledNodeElm())
+                    ce.text = CommandManager.incrementLabel(ce.text, i);
+                ce.move(i * dx * g, i * dy * g);
+                ce.setSelected(true);
+            }
+        }
+        if (this.app.elmList.some((ce: CircuitElm) => ce.isBoxElm()))
+            CircuitElm.sortBoxes(this.app.elmList);
+        this.app.mouse.enableDisableMenuItems();
+        this.app.needAnalyze();
+        this.app.undoManager?.writeRecoveryToStorage();
     }
 
     async doPaste(dump: string | null): Promise<void> {

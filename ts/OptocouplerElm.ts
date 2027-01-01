@@ -17,6 +17,7 @@
     along with CircuitJS1.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+import { Rectangle } from "./Rectangle";
 import { CompositeElm } from "./CompositeElm";
 import { CircuitElm } from "./CircuitElm";
 import { DiodeElm } from "./DiodeElm";
@@ -71,7 +72,7 @@ export class OptocouplerElm extends CompositeElm {
         }
     }
 
-    dumpXmlModel(doc: Document): void {
+    dumpModelXml(doc: Document): void {
         const model = this.diode.model;
         if (!(model.builtIn || model.dumped))
             model.dumpXml(doc);
@@ -194,6 +195,10 @@ export class OptocouplerElm extends CompositeElm {
     isFlippedX(): boolean { return (this.flags & ChipElm.FLAG_FLIP_X) !== 0; }
     isFlippedY(): boolean { return (this.flags & ChipElm.FLAG_FLIP_Y) !== 0; }
     canFlipXY():  boolean { return false; }
+
+    getFlipBounds(): Rectangle {
+        return new Rectangle(this.x + this.cspc2, this.y, this.cspc2, this.cspc2);
+    }
 
     flipX(center2: number, count: number): void {
         this.flags ^= ChipElm.FLAG_FLIP_X;

@@ -20,8 +20,9 @@
 import { CirSim } from "./CirSim";
 import { SimulationManager } from "./SimulationManager";
 import { ElementFactory } from "./ElementFactory";
-import { Menus } from "./Menus";
+import { Menus, closeMenusAndOverlays } from "./Menus";
 import { MouseManager } from "./MouseManager";
+import { SpeedMeter } from "./SpeedMeter";
 import { ScopeManager } from "./ScopeManager";
 import { Scope } from "./Scope";
 import { CircuitElm } from "./CircuitElm";
@@ -36,7 +37,6 @@ import { SubcircuitModel } from "./SubcircuitModel";
 import { CircuitLoader } from "./CircuitLoader";
 import { EditSubcircuitModelDialog } from "./EditSubcircuitModelDialog";
 import { KeyNames } from "./KeyNames";
-import { ScrollValuePopup } from "./ScrollValuePopup";
 import { Toolbar } from "./Toolbar";
 import { SubcircuitBar } from "./SubcircuitBar";
 import { MyCommand } from "./MyCommand";
@@ -44,6 +44,7 @@ import { parseIntStrict, parseFloatStrict } from "./NumberParse";
 import { CommandPaletteRegistry } from "./CommandPaletteRegistry";
 import { EditDialog } from "./EditDialog";
 import { ComponentSearch } from "./ComponentSearch";
+import { Scrollbar } from "./Scrollbar";
 
 // GWT KeyCodes equivalents
 const KEY_BACKSPACE = 8;
@@ -58,219 +59,6 @@ const KEY_DOWN      = 40;
 const KEY_A = 65, KEY_C = 67, KEY_D = 68, KEY_N = 78;
 const KEY_O = 79, KEY_P = 80, KEY_S = 83, KEY_V = 86;
 const KEY_X = 88, KEY_Y = 89, KEY_Z = 90;
-
-export class Scrollbar {
-    static readonly HORIZONTAL = 1;
-    private static readonly HMARGIN    = 2;
-    private static readonly SCROLLHEIGHT = 14;
-    private static readonly BARMARGIN  = 3;
-
-    element: HTMLCanvasElement;
-    private g: CanvasRenderingContext2D;
-    private min: number;
-    private max: number;
-    private val: number;
-    private stepSize: number = 0;
-    private dragging: boolean = false;
-    private enabled: boolean = true;
-    private command: (() => void) | null = null;
-    attachedElm: any = null;
-    private vpw: number;
-
-    constructor(orientation: number, value: number, visible: number, min: number, max: number,
-                cmd?: () => void, elm?: any) {
-        this.vpw = UIManager.VERTICALPANELWIDTH;
-        this.min = min;
-        this.max = max - 1;
-        this.val = value;
-        if (cmd) this.command = cmd;
-        if (elm)  this.attachedElm = elm;
-
-        const can = document.createElement('canvas');
-        can.width  = this.vpw;
-        can.height = Scrollbar.SCROLLHEIGHT;
-        can.style.width   = this.vpw + 'px';
-        can.style.height  = Scrollbar.SCROLLHEIGHT + 'px';
-        can.style.display = 'block';
-        can.style.cursor  = 'default';
-        this.element = can;
-        this.g = can.getContext('2d')!;
-
-        can.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            this.doMouseDown(e.offsetX, true);
-        });
-        can.addEventListener('mousemove', (e) => {
-            e.preventDefault();
-            if (this.dragging && e.buttons === 0) { this.dragging = false; return; }
-            this.doMouseMove(e.offsetX);
-        });
-        can.addEventListener('mouseup', (e) => {
-            e.preventDefault();
-            if (this.enabled && this.dragging) {
-                this.val = this.calcValueFromPos(e.offsetX);
-                this.dragging = false;
-                this.draw();
-                if (this.command) this.command();
-            }
-        });
-        can.addEventListener('mouseout', () => {
-            if (this.dragging) return;
-            if (this.enabled && this.attachedElm?.isMouseElm())
-                CirSim.theApp.mouse.setMouseElm(null);
-        });
-        can.addEventListener('mouseover', () => {
-            if (this.enabled && this.attachedElm)
-                CirSim.theApp.mouse.setMouseElm(this.attachedElm);
-        });
-        can.addEventListener('wheel', (e) => this.onMouseWheel(e), { passive: false });
-
-        can.addEventListener('touchstart', (e) => {
-            e.preventDefault();
-            this.dragging = false;
-            const t = e.touches[0];
-            this.doMouseDown(t.clientX - can.getBoundingClientRect().left, false);
-        }, { passive: false });
-        can.addEventListener('touchmove', (e) => {
-            e.preventDefault();
-            const t = e.touches[0];
-            this.doMouseMove(t.clientX - can.getBoundingClientRect().left);
-        }, { passive: false });
-        can.addEventListener('touchend', (e) => {
-            e.preventDefault();
-            if (this.enabled && this.dragging) {
-                this.dragging = false;
-                this.draw();
-                if (this.command) this.command();
-            }
-        });
-        can.addEventListener('touchcancel', (e) => {
-            e.preventDefault();
-            this.dragging = false;
-        });
-
-        this.draw();
-    }
-
-    private doMouseDown(x: number, mouse: boolean): void {
-        if (!this.enabled) return;
-        const vpw = this.vpw;
-        const hm = Scrollbar.HMARGIN;
-        const sh = Scrollbar.SCROLLHEIGHT;
-        const bm = Scrollbar.BARMARGIN;
-        const step = this.stepSize > 0 ? Math.max(1, Math.round(this.stepSize)) : 1;
-        if (x < hm + sh) {
-            this.val = this.snapToStep(Math.max(this.min, this.val - step));
-        } else if (x > vpw - hm - sh) {
-            this.val = this.snapToStep(Math.min(this.max, this.val + step));
-        } else {
-            this.val = this.calcValueFromPos(x);
-            this.dragging = true;
-        }
-        this.draw();
-        if (this.command) this.command();
-    }
-
-    private doMouseMove(x: number): void {
-        if (!this.enabled || !this.dragging) return;
-        this.val = this.calcValueFromPos(x);
-        this.draw();
-        if (this.command) this.command();
-    }
-
-    private calcValueFromPos(x: number): number {
-        const vpw = this.vpw;
-        const hm = Scrollbar.HMARGIN;
-        const sh = Scrollbar.SCROLLHEIGHT;
-        const bm = Scrollbar.BARMARGIN;
-        let v = this.min + (this.max - this.min) * (x - hm - sh - bm) / (vpw - 2 * (hm + sh + bm));
-        v = Math.max(this.min, Math.min(this.max, v));
-        return this.snapToStep(Math.round(v));
-    }
-
-    private snapToStep(v: number): number {
-        if (this.stepSize > 0) {
-            v = Math.round((v - this.min) / this.stepSize) * this.stepSize + this.min;
-            v = Math.max(this.min, Math.min(this.max, v));
-        }
-        return Math.round(v);
-    }
-
-    setStepSize(step: number): void { this.stepSize = step; }
-
-    draw(): void {
-        const g = this.g;
-        const vpw = this.vpw;
-        const sh  = Scrollbar.SCROLLHEIGHT;
-        const hm  = Scrollbar.HMARGIN;
-        const bm  = Scrollbar.BARMARGIN;
-
-        g.fillStyle = '#ffffff';
-        g.fillRect(0, 0, vpw, sh);
-
-        g.strokeStyle = this.enabled ? '#000000' : 'lightgrey';
-        g.lineWidth = 1.0;
-
-        // left arrow
-        g.beginPath();
-        g.moveTo(hm + sh - 3, 0);
-        g.lineTo(hm, sh / 2);
-        g.lineTo(hm + sh - 3, sh);
-        // right arrow
-        g.moveTo(vpw - hm - sh + 3, 0);
-        g.lineTo(vpw - hm, sh / 2);
-        g.lineTo(vpw - hm - sh + 3, sh);
-        g.stroke();
-
-        if (this.enabled) {
-            // grey track
-            g.strokeStyle = 'grey';
-            g.lineWidth = 5.0;
-            g.beginPath();
-            g.moveTo(hm + sh + bm, sh / 2);
-            g.lineTo(vpw - hm - sh - bm, sh / 2);
-            g.stroke();
-
-            const p = hm + sh + bm +
-                (vpw - 2 * (hm + sh + bm)) * (this.val - this.min) / (this.max - this.min);
-
-            // red (or highlight) filled portion
-            g.strokeStyle = (this.attachedElm?.needsHighlight())
-                ? (CircuitElm.selectColor?.getHexValue() ?? 'red') : 'red';
-            g.beginPath();
-            g.moveTo(hm + sh + bm, sh / 2);
-            g.lineTo(p, sh / 2);
-            g.stroke();
-
-            // handle: white fill with black border
-            g.strokeStyle = '#000000';
-            g.lineWidth = 1.0;
-            g.fillStyle = '#ffffff';
-            g.fillRect(p - 2, 2, 5, sh - 4);
-            g.strokeRect(p - 2, 2, 5, sh - 4);
-        }
-    }
-
-    onMouseWheel(e: WheelEvent): void {
-        e.preventDefault();
-        if (this.enabled) this.setValue(this.val + Math.round(ScrollValuePopup.normalizeWheelDelta(e) / 3));
-    }
-
-    getValue(): number { return this.val; }
-
-    setValue(v: number): void {
-        if (v < this.min) v = this.min;
-        else if (v > this.max) v = this.max;
-        this.val = v;
-        this.draw();
-        if (this.command) this.command();
-    }
-
-    enable():  void { this.enabled = true;  this.draw(); }
-    disable(): void { this.enabled = false; this.dragging = false; this.draw(); }
-
-    addChangeHandler(fn: () => void): void { this.command = fn; }
-}
 
 export class LoadFile {
     element: HTMLInputElement;
@@ -309,7 +97,7 @@ export class LoadFile {
             await app.loader.readCircuit(text);
             return;
         }
-        app.undoManager?.pushUndo();
+        app.undoManager?.pushUndo(true);
         app.resetEditingContext();
         await app.loader.readCircuit(text);
         app.setCircuitTitle(name);
@@ -469,6 +257,8 @@ export class UIManager {
     powerBar: Scrollbar;
     contextPanel: HTMLElement | null = null;
     mouse: MouseManager;
+    // plain mouse wheel edits the value of the component under the mouse (alt+wheel always does)
+    mouseWheelEdit: boolean = false;
 
     mouseModeStr: string = "Select";
 
@@ -480,8 +270,11 @@ export class UIManager {
     steps: number = 0;
     framerate: number = 0;
     steprate: number = 0;
+    speedMeter = new SpeedMeter();
     needsRepaint: boolean = false;
     hideInfoBox: boolean = false;
+    // where the time step is shown in the info box (in canvas coordinates), or null if it isn't
+    timeStepRect: Rectangle | null = null;
     hideMenu: boolean = false;
     lastCursorStyle: string | null = null;
 
@@ -515,6 +308,12 @@ export class UIManager {
     static readonly MENUBARHEIGHT = 30;
     static readonly TOOLBARHEIGHT = 40;
     static VERTICALPANELWIDTH = 166; // default
+    // the sidebar's width limits when the user drags its edge (see setSidebarWidth)
+    static readonly MIN_SIDEBAR_WIDTH = 128;
+    static readonly MAX_SIDEBAR_WIDTH = 400;
+    // dragging the edge to make the sidebar narrower than this hides it (see setSidebarCollapsed)
+    static readonly COLLAPSE_SIDEBAR_WIDTH = 64;
+    sidebarResizer: HTMLElement | null = null;
     lastResizeTime: number = 0;
 
     // For tracking shift double-tap to open the command palette (see onKeyDown/onKeyUp).
@@ -569,7 +368,7 @@ export class UIManager {
             convention    = qp.getBooleanValue("conventionalCurrent",
                                this.getOptionFromStorage("conventionalCurrent", true));
             noEditing     = !qp.getBooleanValue("editable", true);
-            mouseWheelEdit = qp.getBooleanValue("mouseWheelEdit", this.getOptionFromStorage("mouseWheelEdit", true));
+            mouseWheelEdit = qp.getBooleanValue("mouseWheelEdit", this.getOptionFromStorage("mouseWheelEdit", false));
             positiveColor = qp.getValue("positiveColor");
             negativeColor = qp.getValue("negativeColor");
             neutralColor  = qp.getValue("neutralColor");
@@ -609,6 +408,15 @@ export class UIManager {
         UIManager.VERTICALPANELWIDTH = Math.floor(width / 5);
         if (UIManager.VERTICALPANELWIDTH > 166) UIManager.VERTICALPANELWIDTH = 166;
         if (UIManager.VERTICALPANELWIDTH < 128) UIManager.VERTICALPANELWIDTH = 128;
+        // a width the user dragged the sidebar to before wins over that
+        try {
+            const stored = parseInt(localStorage.getItem("sidebarWidth") ?? "", 10);
+            if (stored > 0)
+                UIManager.VERTICALPANELWIDTH = UIManager.clampSidebarWidth(stored);
+        } catch (e) {}
+        // the touch layout sizes the collapsed sidebar from this value; its contents (sliders,
+        // labels) are laid out for exactly this width
+        document.documentElement.style.setProperty('--vpanel-width', UIManager.VERTICALPANELWIDTH + 'px');
 
         this.verticalPanel = document.createElement('div');
         this.verticalPanel.className = 'verticalPanel';
@@ -632,22 +440,30 @@ export class UIManager {
         const topPanelCheckboxLabel = document.createElement('label');
         topPanelCheckboxLabel.className = 'toptriggerlabel';
         topPanelCheckboxLabel.setAttribute('for', 'toptrigger');
+        // the collapsed layout shows a labelled button instead of a bare burger glyph
+        topPanelCheckboxLabel.textContent = Locale.LS("Menu");
 
-        // make buttons side by side if there's room
-        this.buttonPanel = (UIManager.VERTICALPANELWIDTH === 166)
-            ? Object.assign(document.createElement('div'), { style: { display: 'flex', flexDirection: 'row' } })
-            : Object.assign(document.createElement('div'), { style: { display: 'flex', flexDirection: 'column' } });
+        // Reset and Run/Stop: side by side if there's room (layout: .sidebarButtons in style.css)
+        this.buttonPanel = document.createElement('div');
+        this.buttonPanel.className = 'sidebarButtons';
 
         this.menus.pasteItem.setEnabled(false);
 
         this.menus.dotsCheckItem.setState(true);
         this.menus.voltsCheckItem.setState(true);
         this.menus.showValuesCheckItem.setState(true);
-        this.menus.toolbarCheckItem.setState(
+        // The collapsed phone layout has no room for the 40px icon strip and the menu already
+        // reaches the same commands, so phones start without it
+        // (Options > Toolbar brings it back at any time).
+        const smallScreen = typeof window !== 'undefined' && UIManager.isDrawerLayout();
+        const showToolbar =
+            !smallScreen &&
             !this.hideMenu && !noEditing && !hideSidebar &&
             (this.app as any).startCircuit == null &&
             (this.app as any).startCircuitText == null &&
-            (this.app as any).startCircuitLink == null);
+            (this.app as any).startCircuitLink == null;
+        // toolbar=true/false in the URL overrides all that
+        this.menus.toolbarCheckItem.setState(qp.getBooleanValue("toolbar", showToolbar));
         this.app.showPropsOnCreate = this.getOptionFromStorage("showPropsOnCreate", false);
         this.app.showPropsOnClick = this.getOptionFromStorage("showPropsOnClick", true);
         this.menus.crossHairCheckItem.setState(this.getOptionFromStorage("crossHair", false));
@@ -681,6 +497,16 @@ export class UIManager {
         });
         this.menus.printableCheckItem.setState(printable);
 
+        // UI theme: ?theme=light|dark|system for this page only, otherwise the stored choice
+        let theme: string | null = null;
+        try { theme = qp.getValue("theme"); } catch (e) {}
+        if (theme == null) {
+            try { theme = localStorage.getItem("uiTheme"); } catch (e) {}
+        }
+        this.setTheme(theme ?? "system", false);
+        // following the system: the CSS switches by itself, but the slider canvases need a repaint
+        window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => Scrollbar.redrawAll());
+
         this.menus.conventionCheckItem.setCommand({
             execute: () => {
                 this.setOptionInStorage("conventionalCurrent", this.menus.conventionCheckItem.getState());
@@ -692,7 +518,7 @@ export class UIManager {
         });
         this.menus.conventionCheckItem.setState(convention);
         this.menus.noEditCheckItem.setState(noEditing);
-        this.menus.mouseWheelEditCheckItem.setState(mouseWheelEdit);
+        this.mouseWheelEdit = mouseWheelEdit;
 
         this.loadShortcuts();
 
@@ -738,6 +564,22 @@ export class UIManager {
             `position:absolute;top:${mbh + UIManager.TOOLBARHEIGHT}px;right:${vpw}px;bottom:0;left:0;overflow:hidden;`;
         this.layoutPanel.appendChild(this.canvasWrapper);
 
+        if (!hideSidebar) {
+            this.createSidebarResizer();
+            // On a big screen the sidebar was hidden by dragging its edge; its tab brings it
+            // back docked. (In the phone layout the tab opens it as a drawer over the canvas.)
+            sidePanelCheckbox.addEventListener('change', () => {
+                if (this.sidebarCollapsed && !UIManager.isDrawerLayout()) {
+                    sidePanelCheckbox.checked = false;
+                    this.setSidebarCollapsed(false);
+                }
+            });
+            try {
+                if (localStorage.getItem("sidebarCollapsed") === "true")
+                    this.setSidebarCollapsed(true, false);
+            } catch (e) {}
+        }
+
         document.body.appendChild(this.layoutPanel);
 
         this.cv = document.createElement('canvas');
@@ -745,6 +587,9 @@ export class UIManager {
         this.canvasWrapper.appendChild(this.cv);
 
         window.addEventListener('resize', () => {
+            // a sidebar dragged wide may not fit a smaller window
+            if (this.sidebarResizer && UIManager.clampSidebarWidth(UIManager.VERTICALPANELWIDTH) !== UIManager.VERTICALPANELWIDTH)
+                this.setSidebarWidth(UIManager.VERTICALPANELWIDTH);
             // canvas hasn't been laid out yet, so we can't recenter here
             this.lastResizeTime = Date.now();
             this.repaint();
@@ -834,17 +679,17 @@ export class UIManager {
 
         l = document.createElement('div');
         l.textContent = Locale.LS("Current Circuit:");
-        l.className = 'topSpace';
+        l.className = 'topSpace sidebarSection';
         this.verticalPanel.appendChild(l);
 
         this.titleLabel = document.createElement('div');
+        this.titleLabel.className = 'sidebarCircuitTitle';
         this.titleLabel.textContent = Locale.LS("Label");
         this.verticalPanel.appendChild(this.titleLabel);
 
         this.iFrame = document.createElement('iframe');
         this.iFrame.src = 'iframe.html';
-        this.iFrame.style.width = UIManager.VERTICALPANELWIDTH + 'px';
-        this.iFrame.style.height = '100px';
+        this.iFrame.style.width = '100%';   // height: style.css (the rest of the sidebar)
         this.iFrame.scrolling = 'no';
         this.verticalPanel.appendChild(this.iFrame);
 
@@ -1140,6 +985,9 @@ export class UIManager {
             this.lastTime = 0;
         }
 
+        this.speedMeter.update(this.app.simRunning, sysTime, this.app.sim.t,
+            this.app.getIterCount() + " " + this.app.sim.maxTimeStep);
+
         if (sysTime - this.secTime >= 1000) {
             this.framerate = this.frames;
             this.steprate = this.steps;
@@ -1295,6 +1143,7 @@ export class UIManager {
 
         perfmon.startContext("drawBottomArea()");
         this.drawBottomArea(g);
+        this.mouse.scopeDragger.draw(g);
         perfmon.stopContext();
 
         g.setColor(Color.white);
@@ -1315,7 +1164,7 @@ export class UIManager {
 
         if (this.app.savedDumpPending) {
             this.app.savedDumpPending = false;
-            this.app.savedDump = this.app.dumpCircuit(false);
+            this.app.savedDump = this.app.dumpCircuitForCompare();
         }
 
         perfmon.stopContext(); // updateCircuit
@@ -1367,6 +1216,9 @@ export class UIManager {
         // don't treat that as hovering over a plot
         if (this.mouse.tempMouseMode === MouseManager.MODE_DRAG_SPLITTER)
             return;
+        // same when moving a scope over the others
+        if (this.mouse.scopeDragger.isActive())
+            return;
         const ct = this.app.stopMessage != null ? 0 : this.app.scopeManager.scopeCount;
         for (let i = 0; i !== ct; i++)
             this.app.scopeManager.scopes[i].selectScope(this.mouse.mouseCursorX, this.mouse.mouseCursorY);
@@ -1375,7 +1227,16 @@ export class UIManager {
                 this.app.scopeElmArr[i].selectScope(this.mouse.mouseCursorX, this.mouse.mouseCursorY);
     }
 
+    // width to leave free next to the docked scopes, for the info box
+    scopeInfoWidth(): number { return CirSim.infoWidth; }
+
+    // is this point on the time step in the info box, which can be clicked to change it?
+    isOverTimeStep(x: number, y: number): boolean {
+        return this.timeStepRect != null && !this.isReadOnly() && this.timeStepRect.contains(x, y);
+    }
+
     drawBottomArea(g: Graphics): void {
+        this.timeStepRect = null;
         let leftX = 0;
         let h = 0;
         if (this.app.stopMessage == null && this.app.scopeManager.scopeCount === 0) {
@@ -1408,6 +1269,7 @@ export class UIManager {
             g.drawString(this.app.stopMessage, 10, this.canvasHeight - 10);
         } else if (!this.hideInfoBox) {
             const info: (string | null)[] = new Array(10).fill(null);
+            let timeStepLine = -1;
             if (this.mouse.getMouseElm() != null) {
                 if (this.mouse.mousePost === -1) {
                     this.mouse.getMouseElm().getInfo(info);
@@ -1433,13 +1295,12 @@ export class UIManager {
                 }
             } else {
                 info[0] = "t = " + CircuitElm.getTimeText(this.app.sim.t);
-                // nominal steprate assumes we're running at full speed; if the actual
-                // measured steprate falls well short of that (e.g. we're limited by
-                // minFrameRate), the "Nx" multiplier below would be misleading, so hide it
-                const nominalSteprate = 160 * this.app.getIterCount();
-                const timerate = nominalSteprate * this.app.sim.timeStep;
-                if (timerate >= 0.1 && this.steprate >= nominalSteprate * 0.9)
-                    info[0] += " (" + CircuitElm.showFormat.format(timerate) + "x)";
+                // show the measured speed compared to real time, if it's not much slower
+                // (two digits, since it varies a little from one update to the next)
+                const speed = this.speedMeter.speed;
+                if (speed >= 0.1)
+                    info[0] += " (" + CircuitElm.showFormat.format(Number(speed.toPrecision(2))) + "x)";
+                timeStepLine = 1;
                 info[1] = Locale.LS("time step = ") + CircuitElm.getTimeText(this.app.sim.timeStep);
             }
             if (this.app.hintType !== -1) {
@@ -1471,6 +1332,9 @@ export class UIManager {
             const ybase = this.app.circuitArea.height - h;
             for (i = 0; info[i] != null; i++)
                 g.drawString(info[i]!, x, ybase + 15 * (i + 1));
+            if (timeStepLine >= 0)
+                this.timeStepRect = new Rectangle(x, ybase + 15 * timeStepLine + 3,
+                    Math.ceil(g.measureWidth(info[timeStepLine]!)), 15);
         }
     }
 
@@ -1521,6 +1385,9 @@ export class UIManager {
         content.style.position = 'fixed';
         content.style.left = clientX + 'px';
         content.style.top  = clientY + 'px';
+        // the menu bar element is reused: drop a height cap left over from a previous open
+        content.style.maxHeight = '';
+        content.style.overflowY = '';
         document.body.appendChild(content);
         this.contextPanel = content;
 
@@ -1532,6 +1399,18 @@ export class UIManager {
         if (clampedX !== clientX || clampedY !== clientY) {
             content.style.left = clampedX + 'px';
             content.style.top  = clampedY + 'px';
+        }
+
+        // In the touch layout, submenus expand inside the panel, so it grows after being placed
+        // above, and on a short viewport that ran past the bottom edge. Cap the height to the room
+        // below the (possibly clamped) top and let the panel scroll instead. 6px: leave room for
+        // the panel's own border/padding, which max-height does not cover.
+        // Elsewhere submenus open beside the panel, and scrolling would clip them, so only do
+        // it if the panel is taller than the window.
+        const room = window.innerHeight - clampedY - 6;
+        if (h > (UIManager.isDrawerLayout() ? room : window.innerHeight)) {
+            content.style.maxHeight = Math.max(60, room) + 'px';
+            content.style.overflowY = 'auto';
         }
 
         // close on outside click
@@ -1546,6 +1425,102 @@ export class UIManager {
     }
 
     enableItems(): void {
+    }
+
+    // ---- Sidebar width ----
+
+    // a sidebar width within the limits, and leaving at least half the window to the circuit
+    static clampSidebarWidth(w: number): number {
+        const max = Math.min(UIManager.MAX_SIDEBAR_WIDTH, Math.floor(window.innerWidth / 2));
+        return Math.round(Math.max(UIManager.MIN_SIDEBAR_WIDTH, Math.min(w, max)));
+    }
+
+    // the width the sidebar gets when the user hasn't picked one: a fifth of the window, within limits
+    static defaultSidebarWidth(): number {
+        return Math.max(128, Math.min(166, Math.floor(window.innerWidth / 5)));
+    }
+
+    // true if the media query in style.css shows the sidebar as a drawer (narrow windows, phones)
+    static isDrawerLayout(): boolean {
+        return window.matchMedia('only screen and (max-width: 600px), (pointer: coarse) and (max-height: 500px)').matches;
+    }
+
+    // Hide the sidebar (dragged narrower than COLLAPSE_SIDEBAR_WIDTH), leaving the tab that the
+    // phone layout uses to open it; the html.sidebarCollapsed rules in style.css apply that
+    // layout's sidebar rules. The sidebar keeps its width for when it comes back.
+    sidebarCollapsed = false;
+    setSidebarCollapsed(c: boolean, remember: boolean = true): void {
+        if (c === this.sidebarCollapsed) return;
+        this.sidebarCollapsed = c;
+        document.documentElement.classList.toggle('sidebarCollapsed', c);
+        if (remember) {
+            try { localStorage.setItem("sidebarCollapsed", String(c)); } catch (e) {}
+        }
+        if (!this.cv) return;   // still building the layout
+        this.setCanvasSize();
+        Scrollbar.redrawAll();
+        this.repaint();
+    }
+
+    // Resize the sidebar, and the toolbar and canvas beside it. The circuit stays where it is.
+    setSidebarWidth(w: number): void {
+        w = UIManager.clampSidebarWidth(w);
+        UIManager.VERTICALPANELWIDTH = w;
+        document.documentElement.style.setProperty('--vpanel-width', w + 'px');
+        this.verticalPanel.style.width = w + 'px';
+        this.toolbar.element.style.right = w + 'px';
+        this.canvasWrapper.style.right = w + 'px';
+        if (this.sidebarResizer)
+            this.sidebarResizer.style.right = w + 'px';
+        this.setCanvasSize();
+        Scrollbar.redrawAll();
+        this.repaint();
+    }
+
+    // The handle on the sidebar's left edge: drag it to resize the sidebar (the width is
+    // remembered), double-click it to go back to the default width.
+    private createSidebarResizer(): void {
+        const h = document.createElement('div');
+        h.className = 'sidebarResizer';
+        h.title = Locale.LS("Drag to resize, double-click to reset");
+        h.style.top = UIManager.MENUBARHEIGHT + 'px';
+        h.style.right = UIManager.VERTICALPANELWIDTH + 'px';
+        this.sidebarResizer = h;
+        this.layoutPanel.appendChild(h);
+
+        let startX = 0, startWidth = 0;
+        h.addEventListener('pointerdown', (e: PointerEvent) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            startX = e.clientX;
+            startWidth = UIManager.VERTICALPANELWIDTH;
+            h.setPointerCapture(e.pointerId);
+            h.classList.add('dragging');
+        });
+        h.addEventListener('pointermove', (e: PointerEvent) => {
+            if (!h.hasPointerCapture(e.pointerId)) return;
+            // dragging left makes the sidebar wider; far enough right hides it, and it comes
+            // back at the width it had when the drag started
+            const w = startWidth + startX - e.clientX;
+            const collapse = w < UIManager.COLLAPSE_SIDEBAR_WIDTH;
+            this.setSidebarWidth(collapse ? startWidth : w);
+            this.setSidebarCollapsed(collapse, false);
+        });
+        const end = (e: PointerEvent) => {
+            if (!h.hasPointerCapture(e.pointerId)) return;
+            h.releasePointerCapture(e.pointerId);
+            h.classList.remove('dragging');
+            try {
+                localStorage.setItem("sidebarWidth", String(UIManager.VERTICALPANELWIDTH));
+                localStorage.setItem("sidebarCollapsed", String(this.sidebarCollapsed));
+            } catch (ex) {}
+        };
+        h.addEventListener('pointerup', end);
+        h.addEventListener('pointercancel', end);
+        h.addEventListener('dblclick', () => {
+            try { localStorage.removeItem("sidebarWidth"); } catch (ex) {}
+            this.setSidebarWidth(UIManager.defaultSidebarWidth());
+        });
     }
 
     setToolbar(): void {
@@ -1627,9 +1602,12 @@ export class UIManager {
         this.mouse.mouseMode = mode;
         if (mode !== MouseManager.MODE_SELECT_POSTS)
             this.mouse.clearPostSelection();
-        if (mode === MouseManager.MODE_ADD_ELM)
+        if (mode === MouseManager.MODE_ADD_ELM) {
             this.setCursorStyle("cursorCross");
-        else
+            // the item was picked from a menu: clear the menus and the collapsed-layout
+            // overlays so the canvas is visible for placing it
+            closeMenusAndOverlays();
+        } else
             this.setCursorStyle("cursorPointer");
     }
 
@@ -1736,6 +1714,11 @@ export class UIManager {
         // anywhere on the page (not just over the canvas), so it needs to be tracked here.
         if (this.mouse.isToolbarDragPending() && code === KEY_ESCAPE)
             this.mouse.cancelToolbarDrag();
+
+        if (code === KEY_ESCAPE && this.mouse.cancelScopeDrag()) {
+            e.preventDefault();
+            return;
+        }
 
         // Handle Shift key for net highlighting (works regardless of dialog state)
         if (code === 16) {
@@ -1909,6 +1892,7 @@ export class UIManager {
         // Handle Shift key for net highlighting (works regardless of dialog state)
         if (code === 16) {
             this.mouse.netHighlightKeyHeld = false;
+            this.mouse.netHighlightSuppressed = false;
             this.mouse.updateNetHighlight();
             this.app.repaint();
             this.mouse.toolbarDragOrientationChanged(false);
@@ -1989,7 +1973,7 @@ export class UIManager {
                         const se = ce as SwitchElm;
                         if (se.keyShortcut != null && se.keyShortcut === keyStr) {
                             se.toggle();
-                            if (!se.isLogicInputElm())
+                            if (se.toggleNeedsAnalyze())
                                 this.app.needAnalyze();
                             toggled = true;
                             this.app.jsInterface?.callSwitchHook(se);
@@ -2176,18 +2160,8 @@ export class UIManager {
     setiFrameHeight(): void {
         if (this.iFrame == null)
             return;
-        let cumheight = 0;
-        const children = Array.from(this.verticalPanel.children) as HTMLElement[];
-        for (const child of children) {
-            if (child === this.iFrame) break;
-            if (this.loadFileInput && child === this.loadFileInput.element) continue;
-            cumheight += child.offsetHeight;
-            if (child.className.includes('topSpace'))
-                cumheight += 12;
-        }
-        let ih = window.innerHeight - (this.hideMenu ? 0 : UIManager.MENUBARHEIGHT) - cumheight;
-        if (ih < 0) ih = 0;
-        this.iFrame.style.height = ih + 'px';
+        // nothing to do: the frame takes the rest of the sidebar's height by itself, as the
+        // sidebar is a flex column (see .verticalPanel in style.css)
     }
 
     setColors(positiveColor: string | null, negativeColor: string | null,
@@ -2255,6 +2229,26 @@ export class UIManager {
         }
     }
 
+    // Switch the UI theme: "light", "dark", or "system" (follow the system setting; anything
+    // else counts as that too). style.css does the switching, keyed on <html data-theme>.
+    // The circuit canvas keeps its own colors (Options->White Background).
+    setTheme(theme: string, store: boolean = true): void {
+        if (theme !== "light" && theme !== "dark")
+            theme = "system";
+        const root = document.documentElement;
+        if (theme === "system")
+            delete root.dataset.theme;
+        else
+            root.dataset.theme = theme;
+        this.menus.themeSystemCheckItem.setState(theme === "system");
+        this.menus.themeLightCheckItem.setState(theme === "light");
+        this.menus.themeDarkCheckItem.setState(theme === "dark");
+        if (store) {
+            try { localStorage.setItem("uiTheme", theme); } catch (e) {}
+        }
+        Scrollbar.redrawAll();
+    }
+
     setOptionInStorage(key: string, val: boolean): void {
         try {
             localStorage.setItem(key, val ? "true" : "false");
@@ -2262,6 +2256,7 @@ export class UIManager {
     }
 
     saveShortcuts(): void {
+        this.menus.showCommandShortcuts();
         try {
             let str = "1";
             for (const [key, sh] of this.app.shortcuts)
@@ -2302,6 +2297,7 @@ export class UIManager {
                     }
                 }
             }
+            this.menus.showCommandShortcuts();
         } catch (e) {}
     }
 

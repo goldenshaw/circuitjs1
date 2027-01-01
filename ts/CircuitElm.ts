@@ -651,13 +651,16 @@ export abstract class CircuitElm implements Editable {
                          parseIntStrict(xs[2]), parseIntStrict(xs[3]));
     }
 
-    // determine if moving this element by (dx,dy) will put it on top of another element
+    // determine if moving this element by (dx,dy) will put it on top of another element.
+    // Other selected elements are skipped, since they're moving by (dx,dy) too.
     allowMove(dx: number, dy: number): boolean {
         const nx = this.x + dx;
         const ny = this.y + dy;
         const nx2 = this.x2 + dx;
         const ny2 = this.y2 + dy;
         for (const ce of CircuitElm.app.elmList) {
+            if (ce.isSelected())
+                continue;
             if (ce.x === nx && ce.y === ny && ce.x2 === nx2 && ce.y2 === ny2)
                 return false;
             if (ce.x === nx2 && ce.y === ny2 && ce.x2 === nx && ce.y2 === ny)
@@ -691,6 +694,13 @@ export abstract class CircuitElm implements Editable {
             this.y2 = oldy2;
         }
         this.setPoints();
+    }
+
+    // the area flipX(), flipY() and flipXY() flip, for finding the center of what's being
+    // flipped.  Flipping the element has to flip this too, or repeated flips could drift.
+    getFlipBounds(): Rectangle {
+        return new Rectangle(Math.min(this.x, this.x2), Math.min(this.y, this.y2),
+                             Math.abs(this.x2 - this.x), Math.abs(this.y2 - this.y));
     }
 
     flipX(center2: number, count: number): void {
@@ -867,6 +877,14 @@ export abstract class CircuitElm implements Editable {
             list.push(new SimulationManager.WireSegment(this, b, ep0, ep1));
         }
     }
+
+    // for elements that aren't wires but have posts connected to each other inside (a subcircuit with
+    // two pins on one node): wire segments joining those posts, so wire closure merges them and
+    // calcWireInfo() can work out the current through each.  their bit is the post number.
+    getInternalWireSegments(list: InstanceType<typeof SimulationManager.WireSegment>[]): void {}
+
+    // the internal wire segments (by bit) that must be resolved before getCurrentIntoNode(n) is known
+    getPostWireSegmentDeps(n: number): number[] | null { return null; }
 
     // get CircuitNode for nth node
     getNode(n: number): CircuitNode { return this.nodes[n]; }
@@ -1459,6 +1477,7 @@ export abstract class CircuitElm implements Editable {
     isTransistorElm(): boolean { return false; }
     isMosfetElm(): boolean { return false; }
     isGateElm(): boolean { return false; }
+    isLinkElm(): boolean { return false; }
     isJfetElm(): boolean { return false; }
     isOutputElm(): boolean { return false; }
     isLogicOutputElm(): boolean { return false; }
@@ -1513,6 +1532,10 @@ export abstract class CircuitElm implements Editable {
     lineDistanceSq(xa: number, ya: number, xb: number, yb: number, gx: number, gy: number): number {
         const dtop = (yb-ya)*gx - (xb-xa)*gy + xb*ya - yb*xa;
         const dbot = (yb-ya)*(yb-ya) + (xb-xa)*(xb-xa);
+        // zero-length element (e.g. a chip saved with x2,y2 == x,y): 0/0 would give NaN,
+        // which never compares less than bestDist, making the element impossible to hover
+        if (dbot === 0)
+            return Graphics.distanceSq(gx, gy, xa, ya);
         return dtop*dtop / dbot;
     }
 
@@ -1522,7 +1545,7 @@ export abstract class CircuitElm implements Editable {
         return this.lineDistanceSq(this.x, this.y, this.x2, this.y2, gx, gy);
     }
 
-    dumpXmlModel(doc: Document): void {}
+    dumpModelXml(doc: Document): void {}
 
     isMouseElm(): boolean {
         return CircuitElm.mouseElmRef === this;
@@ -1568,6 +1591,10 @@ export abstract class CircuitElm implements Editable {
     }
 
     dumpXmlState(doc: Document, elem: Element): void {}
+
+    // the part of dumpXmlState() that the user can edit (memory contents, say), as opposed to
+    // what the simulation does by itself.  Undo uses it to tell whether there's a change.
+    dumpUserState(doc: Document, elem: Element): void {}
 
     getJsArrayString(): string[] { return []; }
 

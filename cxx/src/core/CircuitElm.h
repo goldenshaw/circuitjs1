@@ -228,6 +228,9 @@ public:
     void setPositionFromXml(const XmlElement *elem);
     bool allowMove(int dx, int dy);
     virtual void movePoint(int n, int dx, int dy);
+    // the area flipX(), flipY() and flipXY() flip, for finding the center of what's being
+    // flipped.  Flipping the element has to flip this too, or repeated flips could drift.
+    virtual Rectangle getFlipBounds();
     virtual void flipX(int center2, int count);
     virtual void flipY(int center2, int count);
     virtual void flipXY(int xmy, int count);
@@ -337,6 +340,13 @@ public:
 
     // generate WireSegment entries for this wire-like element (called during calculateWireClosureForList)
     virtual void getWireSegments(std::vector<std::unique_ptr<WireSegment>> &list);
+    // for elements that aren't wires but have posts connected to each other inside (a subcircuit
+    // with two pins on one node): wire segments joining those posts, so wire closure merges them
+    // and calcWireInfo() can work out the current through each.  their bit is the post number.
+    virtual void getInternalWireSegments(std::vector<std::unique_ptr<WireSegment>> &list) {}
+    // the internal wire segments (by bit) that must be resolved before getCurrentIntoNode(n) is
+    // known (null if none)
+    virtual const std::vector<int> *getPostWireSegmentDeps(int n) { return nullptr; }
 
     // get CircuitNode for nth node
     const NodeRef &getNode(int n) { return nodes[n]; }
@@ -426,6 +436,7 @@ public:
 
     virtual bool isWireElm() { return false; }
     virtual bool isLabeledNodeElm() { return false; }
+    virtual bool isLinkElm() { return false; }
     virtual bool isBusSplitterElm() { return false; }
     virtual bool isScopeElm() { return false; }
     virtual bool isGraphicElm() { return false; }
@@ -485,8 +496,11 @@ public:
     virtual void dumpXml(XmlElement *doc, XmlElement *elem);
     virtual void undumpXml(CircuitXMLDeserializer &xml);
     virtual void dumpXmlState(XmlElement *, XmlElement *) {}
+    // the part of dumpXmlState() that the user can edit (memory contents, say), as opposed to
+    // what the simulation does by itself.  Undo uses it to tell whether there's a change.
+    virtual void dumpUserState(XmlElement *, XmlElement *) {}
     // dump the models this element uses (subcircuits dump their children's models first)
-    virtual void dumpXmlModel(XmlElement *) {}
+    virtual void dumpModelXml(XmlElement *) {}
 
     static std::string getUnitTextImpl(double v, const std::string &u, bool sf);
 

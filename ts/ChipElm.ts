@@ -17,6 +17,7 @@
     along with CircuitJS1.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+import { Rectangle } from "./Rectangle";
 import { CircuitElm } from "./CircuitElm";
 import { CircuitNode } from "./CircuitNode";
 import { Graphics } from "./Graphics";
@@ -174,6 +175,7 @@ export abstract class ChipElm extends CircuitElm {
     flippedSizeY: number = 0;
     lastClock: boolean = false;
     justLoaded: boolean = false;
+    clockUnknown: boolean = false; // just loaded, and loadClock() hasn't been called yet
     labelX: number = 0;
     labelY: number = 0;
     // pin layout model giving the chip's size and pin positions, or null for the default layout
@@ -299,7 +301,7 @@ export abstract class ChipElm extends CircuitElm {
             const fsx = this.flippedSizeX;
             if (!rowLimited && fsx > 2)
                 availSpace = this.cspc * 2.5 + this.cspc * (fsx - 3);
-            const text = p.busWidth > 1 ? p.text + "/" + p.busWidth : p.text;
+            const text = this.getPinLabel(p);
             while (true) {
                 const sw = g.context.measureText(text).width;
                 if (sw > availSpace) {
@@ -329,6 +331,9 @@ export abstract class ChipElm extends CircuitElm {
         this.drawPosts(g);
         g.restore();
     }
+
+    // what a pin is labeled with on the chip
+    getPinLabel(p: Pin): string { return p.busWidth > 1 ? p.text + "/" + p.busWidth : p.text; }
 
     drawLabel(g: Graphics, x: number, y: number): void {}
 
@@ -404,7 +409,8 @@ export abstract class ChipElm extends CircuitElm {
 
     setPoints(): void {
         this.applyPinLayout();
-        if (this.x2 - this.x > this.sizeX * this.cspc2 && this.isCreating())
+        // (sizeX is 0 for a compact bus splitter)
+        if (this.x2 - this.x > Math.max(this.sizeX, 1) * this.cspc2 && this.isCreating())
             this.setSize(2);
         const x0 = this.x + this.cspc2;
         const y0 = this.y;
@@ -558,11 +564,28 @@ export abstract class ChipElm extends CircuitElm {
         // CounterElm reading an inverted reset pin as asserted and zeroing its
         // count). The java version has no such guard and always calls execute()
         // immediately, so chip state doesn't get preserved.
-        if (this.justLoaded)
-            this.justLoaded = false;
-        else
+        if (!this.skipAfterLoad())
             this.execute();
     }
+
+    // true if this is the first iteration after a load, when the inputs aren't known yet.
+    // in the next one, the clock's level is taken as it is, so that a clock that's already
+    // high isn't seen as a rising edge, which would change the state we just loaded
+    skipAfterLoad(): boolean {
+        if (this.justLoaded) {
+            this.justLoaded = false;
+            this.clockUnknown = true;
+            return true;
+        }
+        if (this.clockUnknown) {
+            this.clockUnknown = false;
+            this.loadClock();
+        }
+        return false;
+    }
+
+    // set the last clock level from the clock pin's value; for chips that look for clock edges
+    loadClock(): void {}
 
     doStep(): void {
         for (let i = 0; i !== this.getPostCount(); i++) {
@@ -579,7 +602,7 @@ export abstract class ChipElm extends CircuitElm {
             this.pins[i].curcount = 0;
         }
         this.lastClock = false;
-        this.justLoaded = false;
+        this.justLoaded = this.clockUnknown = false;
     }
 
     dumpXml(doc: Document, elem: Element): void {
@@ -708,6 +731,12 @@ export abstract class ChipElm extends CircuitElm {
         if (s === ChipElm.SIDE_W) return ChipElm.SIDE_E;
         if (s === ChipElm.SIDE_E) return ChipElm.SIDE_W;
         return s;
+    }
+
+    // (the area between the corner pins)
+    getFlipBounds(): Rectangle {
+        return new Rectangle(this.x + this.cspc2, this.y,
+                             (this.flippedSizeX - 1) * this.cspc2, (this.flippedSizeY - 1) * this.cspc2);
     }
 
     flipX(center2: number, count: number): void {

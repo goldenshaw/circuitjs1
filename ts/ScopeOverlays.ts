@@ -18,15 +18,23 @@
 */
 
 import { CircuitElm } from "./CircuitElm";
+import { measureFrequency } from "./FrequencyMeter";
 import { Graphics } from "./Graphics";
 import { Locale } from "./Locale";
 import { ScopeDataIterator } from "./ScopeDataIterator";
 import { ScopePlot } from "./ScopePlot";
 import type { Scope } from "./Scope";
+import { UNITS_V, UNITS_A } from "./ScopeConstants";
 
 export class ScopeOverlays {
     scope: Scope;
     textY: number = 0;
+    // the plot that max/min/rms/etc. describe, and its max and min, set in draw()
+    plot!: ScopePlot;
+    plotMax: number = 0;
+    plotMin: number = 0;
+    // color of the bullet drawn next to measurements (a square, as in the legend) to show which plot they're for, or null
+    bulletColor: string | null = null;
 
     constructor(scope: Scope) {
         this.scope = scope;
@@ -42,6 +50,24 @@ export class ScopeOverlays {
             return;
         g.drawString(text, 0, this.textY);
         this.textY += 15;
+    }
+
+    // draw a measurement of this.plot, with a bullet in the plot's color if there's more than one plot
+    // it goes on the next line down from the top, if there's room, unless y is given
+    drawMeasurement(g: Graphics, text: string, fixedY?: number): void {
+        if (fixedY === undefined && this.scope.rect.height <= this.textY + 5)
+            return;
+        const y = fixedY ?? this.textY;
+        let x = 0;
+        if (this.bulletColor !== null) {
+            g.setColor(this.bulletColor);
+            g.fillRect(0, y - 9, 10, 10);
+            g.setColor(CircuitElm.whiteColor);
+            x = 16;
+        }
+        g.drawString(text, x, y);
+        if (fixedY === undefined)
+            this.textY += 15;
     }
 
     drawScale(g: Graphics): void {
@@ -66,7 +92,7 @@ export class ScopeOverlays {
         let x = 0;
         g.drawString(hs, 0, this.textY);
         x += g.measureWidth(hs);
-        const bulletWidth = 17;
+        const bulletWidth = 22;
         for (const p of plots) {
             const vScaleText = "=" + p.getUnitText(p.gridStepY) + "/div";
             const vScaleWidth = g.measureWidth(vScaleText);
@@ -77,7 +103,7 @@ export class ScopeOverlays {
                     return;
             }
             g.setColor(p.color);
-            g.fillOval(x + 7, this.textY - 9, 8, 8);
+            g.fillRect(x + 6, this.textY - 9, 10, 10);
             x += bulletWidth;
             g.setColor(CircuitElm.whiteColor);
             g.drawString(vScaleText, x, this.textY);
@@ -133,8 +159,10 @@ export class ScopeOverlays {
             this.drawAverage(g);
             return;
         }
-        const plot = this.scope.visiblePlots[0];
-        const mid = (this.scope.maxValue + this.scope.minValue) / 2;
+        const plot = this.plot;
+        if (plot.units !== UNITS_V && plot.units !== UNITS_A)
+            return;
+        const mid = (this.plotMax + this.plotMin) / 2;
         const sdi = this.makeSdi(plot);
         let avg = 0, endAvg = 0;
         const span = this.iterateCycles(sdi, mid,
@@ -142,12 +170,12 @@ export class ScopeOverlays {
             () => { const m = (sdi.getMax() + sdi.getMin()) * .5; avg += m * m; },
             () => { endAvg = avg; });
         if (span > 0)
-            this.drawInfoText(g, plot.getUnitText(Math.sqrt(endAvg / span)) + "rms");
+            this.drawMeasurement(g, plot.getUnitText(Math.sqrt(endAvg / span)) + "rms");
     }
 
     drawAverage(g: Graphics): void {
-        const plot = this.scope.visiblePlots[0];
-        const mid = (this.scope.maxValue + this.scope.minValue) / 2;
+        const plot = this.plot;
+        const mid = (this.plotMax + this.plotMin) / 2;
         const sdi = this.makeSdi(plot);
         let avg = 0, endAvg = 0;
         const span = this.iterateCycles(sdi, mid,
@@ -155,12 +183,12 @@ export class ScopeOverlays {
             () => { avg += (sdi.getMax() + sdi.getMin()) * .5; },
             () => { endAvg = avg; });
         if (span > 0)
-            this.drawInfoText(g, plot.getUnitText(endAvg / span) + Locale.LS(" average"));
+            this.drawMeasurement(g, Locale.LSF("%1 average", plot.getUnitText(endAvg / span)));
     }
 
     drawDutyCycle(g: Graphics): void {
-        const plot = this.scope.visiblePlots[0];
-        const mid = (this.scope.maxValue + this.scope.minValue) / 2;
+        const plot = this.plot;
+        const mid = (this.plotMax + this.plotMin) / 2;
         const sdi = this.makeSdi(plot);
         let dutyLen = 0, prevDuty = 0;
         const span = this.iterateCycles(sdi, mid,
@@ -168,48 +196,20 @@ export class ScopeOverlays {
             () => { if (sdi.getMax() > mid) dutyLen++; },
             () => { prevDuty = dutyLen; });
         if (span > 0)
-            this.drawInfoText(g, Locale.LS("Duty cycle ") + Math.trunc(100 * prevDuty / span) + "%");
+            this.drawMeasurement(g, Locale.LSF("Duty cycle %1%", Math.trunc(100 * prevDuty / span)));
     }
 
     drawFrequency(g: Graphics): void {
-        const plot = this.scope.visiblePlots[0];
-        const sdi = this.makeSdi(plot);
-        let avg = 0;
-        for (const i of sdi)
-            avg += sdi.getMin() + sdi.getMax();
-        avg /= sdi.validCount * 2;
-        let state = 0;
-        const thresh = avg * .05;
-        let oi = 0;
-        let avperiod = 0;
-        let periodct = -1;
-        let avperiod2 = 0;
-        for (const i of sdi) {
-            const q = sdi.getMax() - avg;
-            const os = state;
-            if (q < thresh)
-                state = 1;
-            else if (q > -thresh)
-                state = 2;
-            if (state === 2 && os === 1) {
-                const pd = i - oi;
-                oi = i;
-                if (pd < 12)
-                    continue;
-                if (periodct >= 0) {
-                    avperiod  += pd;
-                    avperiod2 += pd * pd;
-                }
-                periodct++;
-            }
-        }
-        avperiod  /= periodct;
-        avperiod2 /= periodct;
-        const periodstd = Math.sqrt(avperiod2 - avperiod * avperiod);
-        const freq = 1 / (avperiod * this.scope.sim.maxTimeStep * this.scope.speed);
-        if (periodct < 1 || periodstd > 2 || !isFinite(freq))
+        // measure on the middle of each column's min/max range, one column per
+        // speed * maxTimeStep seconds; hide the readout if the periods are irregular
+        const sdi = this.makeSdi(this.plot);
+        const values: number[] = [];
+        for (const _ of sdi)
+            values.push((sdi.getMin() + sdi.getMax()) * .5);
+        const m = measureFrequency(values, this.scope.sim.maxTimeStep * this.scope.speed);
+        if (m == null || m.jitter > .05 || !isFinite(m.frequency))
             return;
-        this.drawInfoText(g, CircuitElm.getUnitText(freq, "Hz"));
+        this.drawMeasurement(g, CircuitElm.getUnitText(m.frequency, "Hz"));
     }
 
     drawElmInfo(g: Graphics): void {
@@ -263,17 +263,21 @@ export class ScopeOverlays {
                 this.drawElmInfo(g);
             return;
         }
-        const plot = this.scope.visiblePlots[0];
-        if (this.scope.showScale)
+        // measurements describe a single plot: the selected one, or else the first.
+        // with more than one plot, a bullet in the plot's color shows which one.
+        const plots = this.scope.visiblePlots;
+        const sel = this.scope.selectedPlot;
+        const plot = this.plot = (sel >= 0 && sel < plots.length) ? plots[sel] : plots[0];
+        [this.plotMax, this.plotMin] = this.scope.calcPlotMaxAndMin(plot);
+        this.bulletColor = (plots.length > 1) ? plot.color : null;
+        if (this.scope.showScale || (!this.scope.exporting && Date.now() < this.scope.scaleHintEnd))
             this.drawScale(g);
         if (this.scope.showMax)
-            this.drawInfoText(g, Locale.LS("Max=") + plot.getUnitText(this.scope.maxValue));
-        if (this.scope.showMin) {
-            const ym = this.scope.rect.height - 5;
-            g.drawString(Locale.LS("Min=") + plot.getUnitText(this.scope.minValue), 0, ym);
-        }
+            this.drawMeasurement(g, Locale.LS("Max=") + plot.getUnitText(this.plotMax));
+        if (this.scope.showMin)
+            this.drawMeasurement(g, Locale.LS("Min=") + plot.getUnitText(this.plotMin), this.scope.rect.height - 5);
         if (this.scope.showP2P)
-            this.drawInfoText(g, Locale.LS("P-P=") + plot.getUnitText(this.scope.maxValue - this.scope.minValue));
+            this.drawMeasurement(g, Locale.LS("P-P=") + plot.getUnitText(this.plotMax - this.plotMin));
         if (this.scope.showRMS)
             this.drawRMS(g);
         if (this.scope.showAverage)
@@ -281,6 +285,7 @@ export class ScopeOverlays {
         if (this.scope.showDutyCycle)
             this.drawDutyCycle(g);
         // embedded (ScopeElm) scopes only show a user-set label, not the elm text or legend
+    //
         const embedded = this.scope.position < 0;
         const t = embedded ? this.scope.text : this.scope.getScopeLabelOrText(true);
         if (t != null && t !== "") {

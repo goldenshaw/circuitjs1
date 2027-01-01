@@ -17,6 +17,7 @@
     along with CircuitJS1.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+import type { OpAmpElm } from "./OpAmpElm";
 import { Point } from "./Point";
 import { CircuitNode } from "./CircuitNode";
 import { CircuitNodeLink } from "./CircuitNodeLink";
@@ -40,6 +41,10 @@ export class WireSegment {
     labelNeighbors: WireSegment[] | null = null; // neighbors at shared label endpoint
     post: number = 0; // 0 or 1: which endpoint was used for current calc
     current: number = 0; // set by calcWireCurrents, for label neighbor use
+    // for a label on a pin of the subcircuit being viewed: the subcircuit and the post, whose
+    // current comes into the label's node from outside
+    pinElm: any = null;  // CircuitElm
+    pinPost: number = 0;
 
     constructor(w: any, b: number, ep0: string, ep1: string | null) {
 	this.wire = w; this.bit = b; this.endpoint0 = ep0; this.endpoint1 = ep1;
@@ -255,6 +260,10 @@ export class SimulationManager {
 
     // info about each wire segment and its neighbors, used to calculate wire currents
     wireInfoList: WireSegment[] = [];
+    // when viewing a subcircuit, wireInfoList is for its insides, and this is for the main
+    // circuit, whose wire currents we need too: they give the current in each of the viewed
+    // subcircuit's pins when some are connected inside (see CompositeElm.getInternalWireSegments())
+    outerWireInfoList: WireSegment[] = [];
     // the element list that wireInfoList was built from
     wireInfoElmSet: Set<any> = new Set();  // Set<CircuitElm>
     // tracks which (element, bit) pairs have been resolved in calcWireInfo
@@ -330,16 +339,22 @@ export class SimulationManager {
 			if (lw == null || lw < bw) { labelWidthMap.set(ln.text, bw); changed = true; }
 		    }
 		} else if (ce.isBusSplitterElm()) {
-		    const bs = ce;
-		    // bus side is at pin 0 position
-		    const p = bs.pins[0].post.x + "," + bs.pins[0].post.y;
-		    const bw = bs.bits;
-		    const w = widthMap.get(p);
-		    if (w != null && w !== bw)
-			this.busMismatchList.push(bs.pins[0].post);
-		    if (w == null || w < bw) {
-			widthMap.set(p, bw);
-			changed = true;
+		    // its posts are the bus's, and then each output's, which are also buses if they
+		    // have more than one bit
+		    const total = ce.getBusWidth();
+		    for (let j = 0; j < ce.getPostCount(); j += ce.getPostWidth(j)) {
+			const bw = ce.getPostWidth(j);
+			if (j >= total && bw === 1)
+			    break;
+			const post = ce.getPost(j);
+			const p = post.x + "," + post.y;
+			const w = widthMap.get(p);
+			if (w != null && w !== bw)
+			    this.busMismatchList.push(post);
+			if (w == null || w < bw) {
+			    widthMap.set(p, bw);
+			    changed = true;
+			}
 		    }
 		}
 	    }
@@ -382,10 +397,43 @@ export class SimulationManager {
 	let uiFirstGround: Point | null = null;
 	this.wireInfoList = [];
 	this.wireInfoElmSet = new Set(list);
+
+	// put the points with keys k0 and k1 on the same node
+	const join = (k0: string, k1: string): void => {
+	    const cn = nm.get(k0);
+	    const cn2 = nm.get(k1);
+	    if (cn != null && cn2 != null) {
+		if (cn === cn2)
+		    return;
+		// merge nodes; go through map and change all keys pointing to cn2 to point to cn
+		for (const [key, val] of nm.entries()) {
+		    if (val === cn2)
+			nm.set(key, cn);
+		}
+	    } else if (cn != null) {
+		nm.set(k1, cn);
+	    } else if (cn2 != null) {
+		nm.set(k0, cn2);
+	    } else {
+		// new entry
+		const ncn = new NodeMapEntry();
+		nm.set(k0, ncn);
+		nm.set(k1, ncn);
+	    }
+	};
+
 	for (i = 0; i !== list.length; i++) {
 	    const ce = list[i];
-	    if (!ce.isRemovableWire())
+	    if (!ce.isRemovableWire()) {
+		// posts connected inside an element (a subcircuit's pins on one node) act like wires
+		const n0 = this.wireInfoList.length;
+		ce.getInternalWireSegments(this.wireInfoList);
+		for (let j = n0; j < this.wireInfoList.length; j++) {
+		    const ws = this.wireInfoList[j];
+		    join(ws.endpoint0, ws.endpoint1!);
+		}
 		continue;
+	    }
 	    ce.getWireSegments(this.wireInfoList);
 
 	    // for bus wires/labels, merge each bit's endpoints; for others, just one pair
@@ -417,24 +465,7 @@ export class SimulationManager {
 		    }
 		    continue;
 		}
-		const k1 = SimulationManager.pointKey(p1);
-		let cn2 = nm.get(k1);
-		if (cn != null && cn2 != null) {
-		    // merge nodes; go through map and change all keys pointing to cn2 to point to cn
-		    for (const [key, val] of nm.entries()) {
-			if (val === cn2)
-			    nm.set(key, cn);
-		    }
-		} else if (cn != null) {
-		    nm.set(k1, cn);
-		} else if (cn2 != null) {
-		    nm.set(k0, cn2);
-		} else {
-		    // new entry
-		    cn = new NodeMapEntry();
-		    nm.set(k0, cn);
-		    nm.set(k1, cn);
-		}
+		join(k0, SimulationManager.pointKey(p1));
 	    }
 	}
 
@@ -470,6 +501,27 @@ export class SimulationManager {
 		    cnl.num = j;
 		    cnl.elm = ce;
 		    cn.links.push(cnl);
+		}
+	    }
+	}
+
+	// labels for the viewed subcircuit's pins are on its posts' nodes.  this matters when nothing
+	// else inside is on the node (pins joined only by wires), which would leave it without one
+	const stack = this.app.ui.subcircuitStack;
+	const viewed = stack.length > 0 ? stack[stack.length - 1] : null;
+	if (viewed != null && viewed.model != null) {
+	    const extList = viewed.model.extList;
+	    const pins: Map<string, number> = new Map();
+	    for (let k = 0; k !== extList.length; k++)
+		pins.set(extList[k].name + ":" + extList[k].busZ, k);
+	    for (const ce of uiList) {
+		if (!ce.isLabeledNodeElm())
+		    continue;
+		for (let j = 0; j !== ce.getBusWidth(); j++) {
+		    const k = pins.get(ce.text + ":" + j);
+		    const nme = this.getFromPointMap(this.uiNodeMap, ce.getPost(j));
+		    if (k != null && nme != null && nme.node == null && viewed.getNode(k) != null)
+			nme.node = viewed.getNode(k);
 		}
 	    }
 	}
@@ -526,7 +578,22 @@ export class SimulationManager {
 	bits.add(bit);
     }
 
-    calcWireInfo(): boolean {
+    // whether the current into post n of ce (a neighbor of a wire segment) is known yet: for a
+    // wire, once its segment is resolved; for an element with internal wire segments at that
+    // post, once those are
+    isNeighborCurrentKnown(ce: any, n: number): boolean {
+	if (ce.isRemovableWire())
+	    return this.isWireInfoResolved(ce, n % ce.getBusWidth());
+	const deps: number[] | null = ce.getPostWireSegmentDeps(n);
+	if (deps != null)
+	    for (const b of deps)
+		if (!this.isWireInfoResolved(ce, b))
+		    return false;
+	return true;
+    }
+
+    // viewed is the subcircuit whose insides wireInfoList is for, if any
+    calcWireInfo(viewed: any): boolean {
 	let i: number, j: number;
 	let moved = 0;
 	this.wireInfoResolved = new Map();
@@ -545,13 +612,17 @@ export class SimulationManager {
 	    }
 	}
 
-	// when viewing a subcircuit, the labels for its external pins carry current in from outside, so
-	// (like grounds) they can't be resolved from their label end, only from their post
-	const extLabels: Set<string> = new Set();
-	const stack = this.app.ui.subcircuitStack;
-	if (this.app.ui.elmList !== this.app.elmList && stack.length > 0)
-	    for (const ext of stack[stack.length - 1].model.extList)
-		extLabels.add(ext.busWidth > 1 ? "label:" + ext.name + ":" + ext.busZ : "label:" + ext.name);
+	// when viewing a subcircuit, the labels for its external pins carry current in from outside.
+	// we know it (it's the current into the subcircuit's post), so they can be resolved from their
+	// label end like other labels, adding that current to their peers'
+	const extLabels: Map<string, number> = new Map();
+	if (viewed != null && viewed.model != null) {
+	    const extList = viewed.model.extList;
+	    for (let k = 0; k !== extList.length; k++) {
+		const ext = extList[k];
+		extLabels.set(ext.busWidth > 1 ? "label:" + ext.name + ":" + ext.busZ : "label:" + ext.name, k);
+	    }
+	}
 
 	for (i = 0; i !== this.wireInfoList.length; i++) {
 	    const ws = this.wireInfoList[i];
@@ -568,7 +639,12 @@ export class SimulationManager {
 	    const neighbors0: any[] = [];
 	    const neighbors1: any[] = [];
 	    const labelNeighbors: WireSegment[] = [];
-	    let isReady0 = true, isReady1 = !wire.isGroundElm() && !extLabels.has(ws.endpoint1);
+	    // an element's internal wire segment (see CircuitElm.getInternalWireSegments()) can only be
+	    // resolved from its own end: the element takes current at the other end too
+	    let isReady0 = true, isReady1 = wire.isRemovableWire() && !wire.isGroundElm();
+	    const pinPost = ws.endpoint1 != null ? extLabels.get(ws.endpoint1) : undefined;
+	    ws.pinElm = pinPost != null ? viewed : null;
+	    ws.pinPost = pinPost ?? 0;
 
 	    // position-based matching via cn.links.  (the links are grouped by location once per
 	    // node, since a node with many wire segments would otherwise have all its links scanned
@@ -599,7 +675,7 @@ export class SimulationManager {
 		    const ce = cnl.elm;
 		    if (ce === wire) continue;
 		    neighbors0.push(ce);
-		    if (ce.isRemovableWire() && !this.isWireInfoResolved(ce, cnl.num % ce.getBusWidth()))
+		    if (!this.isNeighborCurrentKnown(ce, cnl.num))
 			isReady0 = false;
 		}
 	    if (at1 != null)
@@ -607,7 +683,7 @@ export class SimulationManager {
 		    const ce = cnl.elm;
 		    if (ce === wire) continue;
 		    neighbors1.push(ce);
-		    if (ce.isRemovableWire() && !this.isWireInfoResolved(ce, cnl.num % ce.getBusWidth()))
+		    if (!this.isNeighborCurrentKnown(ce, cnl.num))
 			isReady1 = false;
 		}
 
@@ -639,17 +715,20 @@ export class SimulationManager {
 	    } else {
 		this.wireInfoList.push(this.wireInfoList.splice(i--, 1)[0]);
 		moved++;
-		if (moved > this.wireInfoList.length * 2) {
-		    SimulationManager.console("wire loop detected, " + this.wireInfoList.length + " wires total, unresolved:");
-		    for (let k = i; k < this.wireInfoList.length; k++) {
-			if (k < 0)
-			    continue;
-			const wk = this.wireInfoList[k];
-			SimulationManager.console("  unresolved: " + wk.wire.constructor.name
-			    + " bit=" + wk.bit + " ep0=" + wk.endpoint0 + " ep1=" + wk.endpoint1
-			    + " resolved=" + this.wireInfoResolved.get(wk.wire));
-		    }
-		    this.stop("wire loop detected", wire);
+		// every unresolved segment (those from i+1 on) has failed since the last one we
+		// resolved, so we're stuck on a loop of wires.  the current circulating around a
+		// loop of ideal wires is arbitrary (it doesn't affect the simulation, since the
+		// wires were collapsed into one node), so choose zero: cut one segment of the
+		// loop by resolving it with no neighbors, and carry on.
+		if (moved >= this.wireInfoList.length - (i + 1)) {
+		    const cut = this.findWireLoopSegment(i + 1, new Set(extLabels.keys()));
+		    const ws = this.wireInfoList.splice(cut, 1)[0];
+		    this.wireInfoList.splice(++i, 0, ws);
+		    ws.neighbors = [];
+		    ws.labelNeighbors = null;
+		    ws.post = 0;
+		    this.setWireInfoResolved(ws.wire, ws.bit);
+		    moved = 0;
 		}
 	    }
 	}
@@ -664,6 +743,51 @@ export class SimulationManager {
 	} */
 
 	return true;
+    }
+
+    // find a segment, among the unresolved ones in wireInfoList from index start on, that lies on
+    // a loop, so calcWireInfo() can cut it.  cutting a segment that isn't on a loop (a wire
+    // between two loops, say) would break KCL in the displayed currents, so we treat the segments
+    // as edges of a graph and use union-find: the first edge joining two endpoints that are
+    // already connected closes a loop.  grounds all connect to one "ground" vertex, and labels
+    // for a viewed subcircuit's pins to one "outside" vertex, since the circuit outside connects
+    // them.  those go first, so the edge that closes a loop (and gets cut) is a wire if possible.
+    findWireLoopSegment(start: number, extLabels: Set<string>): number {
+	const parent: Map<string, string> = new Map();
+	const find = (k: string): string => {
+	    let r = k;
+	    for (;;) {
+		const p = parent.get(r);
+		if (p == null || p === r) break;
+		r = p;
+	    }
+	    parent.set(k, r);
+	    return r;
+	};
+	const far = (ws: WireSegment): string | null => {
+	    if (ws.wire.isGroundElm()) return "ground";
+	    if (ws.endpoint1 != null && extLabels.has(ws.endpoint1)) return "outside";
+	    return ws.endpoint1;
+	};
+	const order: number[] = [];
+	for (let k = start; k < this.wireInfoList.length; k++)
+	    if (far(this.wireInfoList[k]) === "ground" || far(this.wireInfoList[k]) === "outside")
+		order.push(k);
+	for (let k = start; k < this.wireInfoList.length; k++)
+	    if (far(this.wireInfoList[k]) !== "ground" && far(this.wireInfoList[k]) !== "outside")
+		order.push(k);
+	for (const k of order) {
+	    const ws = this.wireInfoList[k];
+	    const e1 = far(ws);
+	    if (e1 == null) continue;
+	    const r0 = find(ws.endpoint0), r1 = find(e1);
+	    if (r0 === r1)
+		return k;
+	    parent.set(r0, r1);
+	}
+	// shouldn't happen: everything stuck should be on, or waiting on, a loop
+	SimulationManager.console("calcWireInfo: stuck with no wire loop found");
+	return start;
     }
 
     // find or allocate ground node
@@ -836,8 +960,11 @@ export class SimulationManager {
 		cnl.num = i;
 		cnl.elm = ce;
 		cn.links.push(cnl);
-		// this is needed so findUnconnectedNodes() works
-		cn.internal = false;
+		// the composite's internal nodes are this child's posts, so they must be
+		// non-internal for findUnconnectedNodes() to check them.  but leave the
+		// child's own internal nodes alone, or they all get reported as unconnected
+		if (i < ce.getPostCount())
+		    cn.internal = false;
 	    }
 	}
     }
@@ -1064,13 +1191,20 @@ export class SimulationManager {
 
 	// if UI is showing composite internals, run wire closure on UI list to assign
 	// nodes to display-only wires and build wireInfoList for current display
+	this.outerWireInfoList = [];
+	let viewed: any = null;
 	if (this.app.ui.elmList !== this.app.elmList) {
+	    const stack = this.app.ui.subcircuitStack;
+	    viewed = stack.length > 0 ? stack[stack.length - 1] : null;
+	    if (!this.calcWireInfo(null))
+		return false;
+	    this.outerWireInfoList = this.wireInfoList;
 	    this.detectBusWidthsForList(this.app.ui.elmList);
 	    this.calculateWireClosureForList(this.app.ui.elmList, true);
 	    this.assignUiWireNodes();
 	}
 
-	if (!this.calcWireInfo())
+	if (!this.calcWireInfo(viewed))
 	    return false;
 
 	this.nodeMap = new Map(); // done with this
@@ -1572,6 +1706,7 @@ export class SimulationManager {
 	    for (subiter = 0; subiter !== subiterCount; subiter++) {
 		this.converged = true;
 		this.subIterations = subiter;
+		this.stabilityChecks.length = 0;
 		for (let mi = 0; mi !== this.matrices!.length; mi++) {
 		    const m = this.matrices![mi];
 		    for (i = 0; i !== m.size; i++)
@@ -1631,7 +1766,7 @@ export class SimulationManager {
 		    SimulationManager.console("done");
 		if (!this.circuitNonLinear)
 		    break;
-		if (this.converged && subiter > 0)
+		if (this.converged && subiter > 0 && !this.leaveUnstablePoint())
 		    break;
 	    }
 	    if (subiter === subiterCount) {
@@ -1699,6 +1834,37 @@ export class SimulationManager {
 //	System.out.println((System.currentTimeMillis()-lastFrameTime)/(double) iter);
     }
 
+    // op-amps that want checkStability() called if this iteration has converged
+    private stabilityChecks: OpAmpElm[] = [];
+
+    requestStabilityCheck(ce: OpAmpElm): void { this.stabilityChecks.push(ce); }
+
+    // we've converged; see if that was to an equilibrium that a real circuit would move away from.
+    // If so, get one op-amp to leave it and return true, to keep iterating
+    private leaveUnstablePoint(): boolean {
+	if (this.stabilityChecks.length === 0)
+	    return false;
+	const factored = new Set<CircuitMatrix>();
+	for (const ce of this.stabilityChecks) {
+	    const vs = ce.voltSource!;
+	    const m = vs.matrix!;
+	    // the last iteration stamped the matrix but didn't factor it, since it had converged.
+	    // (the next one starts again from origMatrix, so it's ok to overwrite it)
+	    if (!factored.has(m)) {
+		if (!SimulationManager.lu_factor(m.matrix, m.size, m.permute, m))
+		    return false;
+		factored.add(m);
+	    }
+	    // how much does the output move if we add a small voltage to it?
+	    const b = new Array(m.size).fill(0);
+	    b[vs.row-1] = 1;
+	    SimulationManager.lu_solve(m.matrix, m.size, m.permute, b, m);
+	    if (ce.checkStability(b[ce.nodes[2].row-1]))
+		return true;
+	}
+	return false;
+    }
+
     // set node voltages given right side found by solving one matrix
     applySolvedRightSide(m: CircuitMatrix): void {
 	let j: number;
@@ -1739,10 +1905,15 @@ export class SimulationManager {
     // we removed wires from the matrix to speed things up.  in order to display wire currents,
     // we need to calculate them now.
     calcWireCurrents(): void {
+	this.calcWireCurrentsForList(this.outerWireInfoList);
+	this.calcWireCurrentsForList(this.wireInfoList);
+    }
+
+    calcWireCurrentsForList(list: WireSegment[]): void {
 	let i: number, j: number;
 
-	for (i = 0; i !== this.wireInfoList.length; i++) {
-	    const ws = this.wireInfoList[i];
+	for (i = 0; i !== list.length; i++) {
+	    const ws = list[i];
 	    let cur = 0;
 
 	    if (ws.post === 0) {
@@ -1758,6 +1929,9 @@ export class SimulationManager {
 		    if (ws.labelNeighbors != null)
 			for (j = 0; j !== ws.labelNeighbors.length; j++)
 			    cur += ws.labelNeighbors[j].current;
+		    // a pin of the viewed subcircuit: plus the current coming in from outside
+		    if (ws.pinElm != null)
+			cur -= ws.pinElm.getCurrentIntoNode(ws.pinPost);
 		} else {
 		    // position-based neighbors at endpoint1
 		    const p = ws.wire.getConnectedPost(ws.bit);
@@ -1840,7 +2014,8 @@ export class SimulationManager {
 		return false;
 	}
 
-	// use Crout's method; loop through the columns
+	// use Crout's method, column by column with partial pivoting.
+	// (L has the implicit unit diagonal, so strictly this is a Doolittle decomposition)
 	for (j = 0; j !== n; j++) {
 
 	    // calculate upper triangular elements for this column
