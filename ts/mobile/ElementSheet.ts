@@ -208,7 +208,7 @@ export class ElementSheet {
         sel.className = "mSelect";
         for (const item of ei.choice!.items) {
             const o = document.createElement("option");
-            o.textContent = item;
+            o.textContent = ei.choice!.raw ? item : Locale.LS(item);
             sel.appendChild(o);
         }
         sel.selectedIndex = ei.choice!.selectedIndex;
@@ -232,7 +232,7 @@ export class ElementSheet {
         cb.type = "checkbox";
         cb.checked = ei.checkbox!.state;
         const span = document.createElement("span");
-        span.textContent = ei.checkbox!.name;
+        span.textContent = Locale.LS(ei.checkbox!.name);
         row.appendChild(cb);
         row.appendChild(span);
         cb.addEventListener("change", () => {
